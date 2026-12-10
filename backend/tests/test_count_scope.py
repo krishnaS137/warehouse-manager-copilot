@@ -7,7 +7,7 @@ from app.core.clock import RequestClock
 from app.db.connection import connect_database, write_transaction
 from app.services.cycle_counts import build_count_discrepancy_insight
 from app.utils.errors import InvalidInputError
-
+from app.utils.errors import RecordNotFoundError
 
 def test_count_insight_uses_requested_sku_and_bin(
     daily_insight_environment,
@@ -133,7 +133,7 @@ def test_later_matching_count_suppresses_older_discrepancy(
     assert result["items"] == []
 
 
-def test_zone_scope_is_not_silently_ignored(
+def test_unknown_zone_is_not_silently_ignored(
     daily_insight_environment,
 ) -> None:
     _, database_path = daily_insight_environment
@@ -143,9 +143,12 @@ def test_zone_scope_is_not_silently_ignored(
     )
 
     with closing(connect_database(database_path)) as connection:
-        with pytest.raises(InvalidInputError, match="Zone filtering"):
+        with pytest.raises(
+            RecordNotFoundError,
+            match="zone was not found",
+        ):
             build_count_discrepancy_insight(
                 connection,
                 clock=clock,
-                zone_id="ZONE-01",
+                zone_id="ZONE-UNKNOWN",
             )

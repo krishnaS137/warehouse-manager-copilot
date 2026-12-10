@@ -8,7 +8,8 @@ from app.domain.insight_status import insight_status
 from app.domain.utc_times import parse_aware_datetime
 from app.repositories.cycle_counts import read_completed_counts
 from app.utils.errors import InvalidInputError
-
+from app.repositories.zones import find_wh01_zone
+from app.utils.errors import RecordNotFoundError
 
 def build_count_discrepancy_insight(
     connection: sqlite3.Connection,
@@ -30,10 +31,15 @@ def build_count_discrepancy_insight(
     not yet implemented.
     """
     if zone_id is not None:
-        raise InvalidInputError(
-            "Zone filtering is not available until warehouse zones "
-            "and their bin mappings are implemented."
+        zone = find_wh01_zone(
+            connection,
+            zone_id=zone_id,
         )
+
+        if zone is None:
+            raise RecordNotFoundError(
+                "The requested WH-01 zone was not found."
+            )
 
     period_end = end_date or clock.business_date
     period_start = start_date or (period_end - timedelta(days=13))
@@ -47,6 +53,7 @@ def build_count_discrepancy_insight(
         connection,
         sku_id=sku_id,
         bin_id=bin_id,
+        zone_id=zone_id
     )
 
     latest: dict[tuple[str, str], tuple[Any, Any]] = {}
@@ -119,7 +126,7 @@ def build_count_discrepancy_insight(
         "scope": {
             "sku_id": sku_id,
             "bin_id": bin_id,
-            "zone_id": None,
+            "zone_id": zone_id,
         },
         "period": {
             "start_date": period_start.isoformat(),

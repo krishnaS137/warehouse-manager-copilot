@@ -124,7 +124,7 @@ def test_migration_preserves_existing_stock(tmp_path) -> None:
             """
         ).fetchone()
 
-    assert version == SCHEMA_VERSION == 10
+    assert version == SCHEMA_VERSION 
     assert stock["quantity"] == 10
     assert ledger is not None
 

@@ -10,7 +10,7 @@ from app.api.tasks import router as tasks_router
 from app.api.order_priority import router as order_priority_router
 from app.api.approvals import router as approvals_router
 from app.api.replenishment_checks import router as replenishment_router
-
+from app.api.count_targets import router as count_targets_router
 app = FastAPI(
     title="Warehouse Manager Copilot API",
     version="0.1.0",
@@ -23,6 +23,7 @@ app.include_router(tasks_router)
 app.include_router(order_priority_router)
 app.include_router(approvals_router)
 app.include_router(replenishment_router)
+app.include_router(count_targets_router)
 
 @app.exception_handler(AppError)
 async def handle_app_error(

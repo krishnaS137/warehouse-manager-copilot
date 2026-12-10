@@ -6,6 +6,7 @@ def read_completed_counts(
     *,
     sku_id: str | None = None,
     bin_id: str | None = None,
+    zone_id: str | None = None,
 ):
     """
     Read completed WH-01 counts matching the supplied SKU/bin filters.
@@ -37,6 +38,10 @@ def read_completed_counts(
     if bin_id is not None:
         query += " AND c.bin_id = ?"
         parameters.append(bin_id)
+    
+    if zone_id is not None:
+        query += " AND b.zone_id = ?"
+        parameters.append(zone_id)
 
     query += " ORDER BY c.count_id"
 
