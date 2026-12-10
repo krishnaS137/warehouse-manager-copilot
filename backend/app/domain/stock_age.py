@@ -46,31 +46,36 @@ def assess_stock_age(
         if age_days > 60:
             flags.append("AGEING")
 
-    if facts.expires_on is None:
+    if (
+        not facts.is_perishable
+        and facts.expires_on is not None
+    ):
+        # Keep the source date visible in the insight, but do not
+        # interpret inconsistent data as a normal expiry assessment.
+        flags.append("NONPERISHABLE_EXPIRY_CONFLICT")
+        expired = None
+
+    elif facts.expires_on is None:
         if facts.is_perishable:
             flags.append("PERISHABLE_EXPIRY_UNKNOWN")
+
+        expired = None
+
     else:
         days_until_expiry = (
             facts.expires_on - business_date
         ).days
 
-    expired = (
-        None
-        if facts.expires_on is None
-        else facts.expires_on < business_date
-    )
+        expired = facts.expires_on < business_date
 
-    if expired:
-        flags.append("EXPIRED")
+        if expired:
+            flags.append("EXPIRED")
 
-    if (
-        facts.is_perishable
-        and days_until_expiry is not None
-        and 0 <= days_until_expiry <= 30
-    ):
-        flags.append("NEAR_EXPIRY")
-    if facts.quality_state == "FAIL":
-        flags.append("QC_FAILED")
+        elif (
+            facts.is_perishable
+            and days_until_expiry <= 30
+        ):
+            flags.append("NEAR_EXPIRY")
 
     return StockAgeAssessment(
         age_days=age_days,

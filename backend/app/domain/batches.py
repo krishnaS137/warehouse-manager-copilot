@@ -53,8 +53,12 @@ def assess_batch(
     if batch.is_perishable and batch.expires_on is None:
         reasons.append("PERISHABLE_EXPIRY_UNKNOWN")
 
-    if (
-        batch.expires_on is not None
+    if not batch.is_perishable and batch.expires_on is not None:
+        reasons.append("NONPERISHABLE_EXPIRY_CONFLICT")
+
+    elif (
+        batch.is_perishable
+        and batch.expires_on is not None
         and batch.expires_on < business_date
     ):
         reasons.append("EXPIRED")

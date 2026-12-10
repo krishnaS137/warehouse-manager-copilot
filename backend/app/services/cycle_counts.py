@@ -2,7 +2,8 @@ import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
-from app.core.clock import BUSINESS_TIMEZONE, RequestClock
+from app.core.clock import RequestClock
+from app.domain.business_period import business_period
 from app.domain.count_variance import calculate_count_variance
 from app.domain.insight_status import insight_status
 from app.domain.utc_times import parse_aware_datetime
@@ -48,7 +49,10 @@ def build_count_discrepancy_insight(
         raise InvalidInputError(
             "The start date must not be after the end date."
         )
-
+    period = business_period(
+        period_start,
+        period_end,
+    )
     rows = read_completed_counts(
         connection,
         sku_id=sku_id,
@@ -63,17 +67,9 @@ def build_count_discrepancy_insight(
         # interpreted as a valid date.
         completed_at = parse_aware_datetime(row["completed_at_utc"])
 
-        if completed_at > clock.as_of_utc:
-            continue
-
-        completed_business_date = completed_at.astimezone(
-            BUSINESS_TIMEZONE
-        ).date()
-
-        if not (
-            period_start
-            <= completed_business_date
-            <= period_end
+        if not period.contains(
+            completed_at,
+            as_of_utc=clock.as_of_utc,
         ):
             continue
 

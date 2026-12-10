@@ -15,7 +15,7 @@ from app.repositories.replenishment_lines import (
 from app.services.staff_scheduling import assess_named_staff
 
 
-REPLENISHMENT_SKILL = "REPLENISHMENT"
+REPLENISHMENT_SKILL = "FORKLIFT"
 
 
 def assess_replenishment_request(

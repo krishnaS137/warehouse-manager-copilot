@@ -43,6 +43,7 @@ def build_stock_age_insight(
                 "RECEIPT_DATE_UNKNOWN",
                 "RECEIPT_DATE_IN_FUTURE",
                 "PERISHABLE_EXPIRY_UNKNOWN",
+                "NONPERISHABLE_EXPIRY_CONFLICT",
             }:
                 missing.append(
                     {

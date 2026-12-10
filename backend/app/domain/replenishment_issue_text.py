@@ -17,6 +17,10 @@ ISSUE_TEXT = {
     "REQUEST_SKU_MISMATCH": (
         "A selected batch does not belong to the requested SKU."
     ),
+        "BATCH_NONPERISHABLE_EXPIRY_CONFLICT": (
+        "The non-perishable batch has an unexpected expiry date; "
+        "its normal-use eligibility cannot be confirmed."
+    ),
 }
 
 
