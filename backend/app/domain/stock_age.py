@@ -14,7 +14,7 @@ class StockAgeFacts:
 class StockAgeAssessment:
     age_days: int | None
     days_until_expiry: int | None
-    expired: bool
+    expired: bool | None
     flags: tuple[str, ...]
 
 
@@ -53,8 +53,9 @@ def assess_stock_age(
         ).days
 
     expired = (
-        facts.expires_on is not None
-        and facts.expires_on < business_date
+        None
+        if facts.expires_on is None
+        else facts.expires_on < business_date
     )
 
     if expired:

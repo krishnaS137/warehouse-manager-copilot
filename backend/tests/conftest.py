@@ -262,3 +262,114 @@ def replenishment_environment(api_environment):
             )
 
     return database_path
+
+@pytest.fixture
+def daily_insight_environment(api_environment):
+    client, database_path = api_environment
+
+    with write_transaction(database_path) as connection:
+        connection.execute(
+            "INSERT INTO warehouses VALUES (?, ?)",
+            ("WH-01", "Managed warehouse"),
+        )
+
+        connection.execute(
+            "INSERT INTO skus VALUES (?, ?, ?)",
+            ("SKU-01", "Fictional item", 0),
+        )
+
+        connection.execute(
+            """
+            INSERT INTO bins (
+                bin_id,
+                warehouse_id,
+                name,
+                assigned_sku_id
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            ("BIN-01", "WH-01", "Bin 1", "SKU-01"),
+        )
+
+        connection.execute(
+            """
+            INSERT INTO batches (batch_id, sku_id)
+            VALUES (?, ?)
+            """,
+            ("BATCH-01", "SKU-01"),
+        )
+
+        connection.execute(
+            """
+            INSERT INTO daily_plans (
+                business_date,
+                planned_receipt_units,
+                planned_dispatch_units
+            )
+            VALUES (?, ?, ?)
+            """,
+            ("2026-03-10", 10, 10),
+        )
+
+        connection.execute(
+            """
+            INSERT INTO daily_actual_coverage (
+                business_date,
+                receipts_complete,
+                dispatches_complete
+            )
+            VALUES (?, ?, ?)
+            """,
+            ("2026-03-10", 1, 1),
+        )
+
+        record_inventory_movement(
+            connection,
+            movement_id="RECEIPT-01",
+            bin_id="BIN-01",
+            batch_id="BATCH-01",
+            sku_id="SKU-01",
+            quantity_delta=20,
+            movement_type="RECEIPT",
+            occurred_at="2026-03-10T04:00:00Z",
+            reference_type="TEST",
+            reference_id="RECEIPT-REF",
+        )
+
+        record_inventory_movement(
+            connection,
+            movement_id="DISPATCH-01",
+            bin_id="BIN-01",
+            batch_id="BATCH-01",
+            sku_id="SKU-01",
+            quantity_delta=-5,
+            movement_type="DISPATCH",
+            occurred_at="2026-03-10T06:00:00Z",
+            reference_type="TEST",
+            reference_id="DISPATCH-REF",
+        )
+
+        connection.execute(
+            """
+            INSERT INTO cycle_counts (
+                count_id,
+                sku_id,
+                bin_id,
+                status,
+                expected_quantity,
+                counted_quantity,
+                completed_at_utc
+            )
+            VALUES (?, ?, ?, 'COMPLETED', ?, ?, ?)
+            """,
+            (
+                "COUNT-01",
+                "SKU-01",
+                "BIN-01",
+                15,
+                13,
+                "2026-03-10T08:00:00Z",
+            ),
+        )
+
+    return client, database_path

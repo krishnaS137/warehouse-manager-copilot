@@ -4,7 +4,7 @@ from contextlib import closing
 import pytest
 
 from app.db.connection import connect_database, write_transaction
-from app.db.schema import _create_version_1, initialize_database
+from app.db.schema import _create_version_1, initialize_database, SCHEMA_VERSION
 
 
 def create_version_1_database(database_path) -> None:
@@ -124,7 +124,7 @@ def test_migration_preserves_existing_stock(tmp_path) -> None:
             """
         ).fetchone()
 
-    assert version == 9
+    assert version == SCHEMA_VERSION == 10
     assert stock["quantity"] == 10
     assert ledger is not None
 

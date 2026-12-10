@@ -63,4 +63,4 @@ def test_invalid_model_output_does_not_call_reader() -> None:
     result = graph.invoke({"message": "Show stock age"})
 
     assert calls == []
-    assert result["response"]["status"] == "unavailable"
+    assert result["response"]["status"] == "clarify"

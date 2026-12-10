@@ -56,7 +56,13 @@ def build_coordinator(
                     "sku_id": None,
                     "bin_id": None,
                 }
-        except (ModelGatewayError, InvalidIntentError):
+        except InvalidIntentError:
+            return {
+                "intent_kind": "clarify",
+                "sku_id": None,
+                "bin_id": None,
+            }
+        except ModelGatewayError:
             return {
                 "intent_kind": "unavailable",
                 "sku_id": None,

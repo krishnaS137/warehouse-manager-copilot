@@ -39,6 +39,9 @@ def parse_intent(text: str) -> Intent:
 
     kind = value.get("kind")
 
+    if not isinstance(kind, str):
+        raise InvalidIntentError("Intent kind must be a string.")
+
     if kind not in {"stock_age", "clarify", "unsupported"}:
         raise InvalidIntentError("Unknown intent kind.")
 
