@@ -5,6 +5,7 @@ from langgraph.graph import END, START, StateGraph
 from app.ai.gateway import ModelGateway, ModelGatewayError
 from app.ai.intent import InvalidIntentError, parse_intent
 
+from app.ai.intent_validation import intent_filters_are_explicit
 
 class CoordinatorState(TypedDict, total=False):
     message: str
@@ -46,6 +47,15 @@ def build_coordinator(
         try:
             model_result = gateway.generate(prompt)
             intent = parse_intent(model_result.text)
+            if not intent_filters_are_explicit(
+                message=state["message"],
+                intent=intent,
+            ):
+                return {
+                    "intent_kind": "clarify",
+                    "sku_id": None,
+                    "bin_id": None,
+                }
         except (ModelGatewayError, InvalidIntentError):
             return {
                 "intent_kind": "unavailable",
