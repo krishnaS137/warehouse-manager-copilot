@@ -27,8 +27,8 @@ def build_count_discrepancy_insight(
 
     Defaults to today and the previous 13 Kolkata business dates.
 
-    Zone mapping, counter details and pending adjustment requests are
-    not yet implemented.
+    Counter details, conflict checks and pending adjustment requests
+    are not yet implemented.
     """
     if zone_id is not None:
         zone = find_wh01_zone(
@@ -106,6 +106,13 @@ def build_count_discrepancy_insight(
                 "difference": variance.difference,
                 "difference_percent": variance.difference_percent,
                 "completed_at_utc": row["completed_at_utc"],
+                "recommendation": (
+                    "REVIEW_ZERO_EXPECTED"
+                    if variance.expected == 0
+                    else "CONSIDER_RECOUNT"
+                    if abs(variance.difference) * 10 >= variance.expected
+                    else "CONSIDER_ADJUSTMENT"
+                ),
             }
         )
 
@@ -142,5 +149,19 @@ def build_count_discrepancy_insight(
         "source_refs": [
             item["count_id"] for item in items
         ],
-        "suggestions": [],
+        "suggestions": (
+            [
+                "No completed counts were found in the selected scope and "
+                "period; consider requesting a count. "
+                "Count-history completeness is unverified."
+            ]
+            if not latest
+            else []
+        ),
+        "recommendation_limitations": [
+            "Recommendations are informational; no task or adjustment "
+            "is created.",
+            "Open count work and adjustment requests have not been checked; "
+            "check for conflicts before requesting work.",
+        ],
     }
