@@ -43,6 +43,8 @@ def assess_stock_age(
         flags.append("RECEIPT_DATE_IN_FUTURE")
     else:
         age_days = (business_date - facts.received_on).days
+        if age_days > 60:
+            flags.append("AGEING")
 
     if facts.expires_on is None:
         if facts.is_perishable:
@@ -61,6 +63,12 @@ def assess_stock_age(
     if expired:
         flags.append("EXPIRED")
 
+    if (
+        facts.is_perishable
+        and days_until_expiry is not None
+        and 0 <= days_until_expiry <= 30
+    ):
+        flags.append("NEAR_EXPIRY")
     if facts.quality_state == "FAIL":
         flags.append("QC_FAILED")
 

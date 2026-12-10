@@ -15,7 +15,8 @@ from app.tools.insight_tools import stock_age_tool
 from app.utils.errors import InvalidInputError
 from app.tools.count_discrepancies import count_discrepancy_tool
 from app.tools.daily_plan import daily_plan_tool
-
+from app.tools.contracts import ZoneCapacityArguments
+from app.tools.zone_capacity import zone_capacity_tool
 
 InsightHandler = Callable[
     [sqlite3.Connection, RequestClock, Any],
@@ -34,6 +35,10 @@ _INSIGHT_TOOLS = MappingProxyType(
         "INS-02": InsightToolDefinition(
             input_model=DailyPlanArguments,
             handler=daily_plan_tool,
+        ),
+        "INS-05": InsightToolDefinition(
+            input_model=ZoneCapacityArguments,
+            handler=zone_capacity_tool,
         ),
         "INS-06": InsightToolDefinition(
             input_model=StockAgeArguments,

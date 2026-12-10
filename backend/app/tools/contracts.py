@@ -48,3 +48,13 @@ class CountDiscrepancyArguments(BaseModel):
 
     start_date: date | None = None
     end_date: date | None = None
+
+class ZoneCapacityArguments(BaseModel):
+    """Inputs for the INS-05 zone-capacity insight."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    zone_id: str | None = Field(
+        default=None,
+        min_length=1,
+    )

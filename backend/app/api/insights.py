@@ -73,3 +73,20 @@ def get_count_discrepancy_insight(
     )
 
     return success_response(result)
+
+@router.get("/zone-capacity")
+def get_zone_capacity_insight(
+    zone_id: str | None = Query(
+        default=None,
+        min_length=1,
+    ),
+):
+    result = run_insight_tool(
+        get_database_path(),
+        request=InsightToolRequest(
+            capability="INS-05",
+            arguments={"zone_id": zone_id},
+        ),
+    )
+
+    return success_response(result)
