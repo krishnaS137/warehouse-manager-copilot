@@ -25,6 +25,6 @@ def test_preview_tables_are_created(tmp_path) -> None:
 
     table_names = {row["name"] for row in rows}
 
-    assert version == SCHEMA_VERSION == 8
+    assert version == SCHEMA_VERSION == 9
     assert "previews" in table_names
     assert "preview_audit_events" in table_names

@@ -162,3 +162,103 @@ def priority_environment(api_environment):
     conversation_id = created.json()["data"]["conversation_id"]
 
     return client, database_path, conversation_id
+
+@pytest.fixture
+def replenishment_environment(api_environment):
+    _, database_path = api_environment
+
+    with write_transaction(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO warehouses (warehouse_id, name)
+            VALUES (?, ?)
+            """,
+            ("WH-01", "Managed warehouse"),
+        )
+
+        connection.execute(
+            """
+            INSERT INTO skus (sku_id, name, is_perishable)
+            VALUES (?, ?, ?)
+            """,
+            ("SKU-01", "Fictional item", 1),
+        )
+
+        connection.executemany(
+            """
+            INSERT INTO bins (
+                bin_id,
+                warehouse_id,
+                name,
+                assigned_sku_id,
+                bin_category,
+                capacity_units
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    "RESERVE-01",
+                    "WH-01",
+                    "Reserve",
+                    "SKU-01",
+                    "RESERVE",
+                    100,
+                ),
+                (
+                    "PICK-01",
+                    "WH-01",
+                    "Pick",
+                    "SKU-01",
+                    "PICK",
+                    40,
+                ),
+                (
+                    "PICK-02",
+                    "WH-01",
+                    "Another pick bin",
+                    "SKU-01",
+                    "PICK",
+                    40,
+                ),
+            ],
+        )
+
+        connection.execute(
+            """
+            INSERT INTO batches (
+                batch_id,
+                sku_id,
+                received_on,
+                expires_on,
+                quality_state
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                "BATCH-01",
+                "SKU-01",
+                "2026-03-01",
+                "2026-03-20",
+                "PASS",
+            ),
+        )
+
+        for movement_id, bin_id, quantity in [
+            ("OPEN-RESERVE", "RESERVE-01", 50),
+            ("OPEN-PICK", "PICK-01", 10),
+        ]:
+            record_inventory_movement(
+                connection,
+                movement_id=movement_id,
+                bin_id=bin_id,
+                batch_id="BATCH-01",
+                sku_id="SKU-01",
+                quantity_delta=quantity,
+                movement_type="OPENING",
+                occurred_at="2026-03-01T00:00:00Z",
+                reference_type="TEST",
+                reference_id="OPENING-01",
+            )
+
+    return database_path
