@@ -115,3 +115,50 @@ def stock_age_environment(api_environment):
 
     return client, database_path
 
+@pytest.fixture
+def priority_environment(api_environment):
+    client, database_path = api_environment
+
+    with write_transaction(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO orders (order_id, status, priority)
+            VALUES (?, ?, ?)
+            """,
+            ("ORDER-01", "PICKING", "NORMAL"),
+        )
+
+        connection.execute(
+            """
+            INSERT INTO staff (staff_id, full_name)
+            VALUES (?, ?)
+            """,
+            ("STAFF-01", "Fictional Picker"),
+        )
+
+        connection.execute(
+            """
+            INSERT INTO tasks (
+                task_id,
+                task_type,
+                status,
+                assigned_staff_id,
+                order_id,
+                created_at_utc
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "TASK-01",
+                "PICK",
+                "OPEN",
+                "STAFF-01",
+                "ORDER-01",
+                "2026-03-01T00:00:00Z",
+            ),
+        )
+
+    created = client.post("/api/conversations")
+    conversation_id = created.json()["data"]["conversation_id"]
+
+    return client, database_path, conversation_id
