@@ -7,7 +7,9 @@ from app.db.migrations import (
     migrate_to_version_3,
     migrate_to_version_4,
 )
-SCHEMA_VERSION = 4
+from app.db.migrations_v5 import migrate_to_version_5
+from app.db.migrations_v6 import migrate_to_version_6
+SCHEMA_VERSION = 6
 
 def _create_version_1(connection: sqlite3.Connection) -> None:
     """
@@ -131,6 +133,14 @@ def initialize_database(database_path: str | Path) -> None:
             migrate_to_version_4(connection)
             connection.execute("PRAGMA user_version = 4")
             current_version = 4
+        if current_version == 4:
+            migrate_to_version_5(connection)
+            connection.execute("PRAGMA user_version = 5")
+            current_version = 5
+        if current_version == 5:
+            migrate_to_version_6(connection)
+            connection.execute("PRAGMA user_version = 6")
+            current_version = 6
         if current_version != SCHEMA_VERSION:
             raise RuntimeError(
                 f"Unsupported database schema version: "
