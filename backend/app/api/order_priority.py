@@ -7,7 +7,7 @@ from app.api.dependencies import get_database_path, utc_now_text
 from app.services.approval_executor import approve_action
 from app.services.order_priority import prepare_priority_change
 from app.utils.responses import success_response
-
+from app.domain.action_codes import ActionCode
 
 router = APIRouter(
     prefix="/api/conversations",
@@ -70,6 +70,7 @@ def approve_priority_endpoint(
         preview_id=preview_id,
         expected_payload_hash=request.expected_payload_hash,
         approved_at_utc=utc_now_text(),
+        expected_action_code=ActionCode.CHANGE_ORDER_PRIORITY.value,
     )
 
     return success_response(result)
