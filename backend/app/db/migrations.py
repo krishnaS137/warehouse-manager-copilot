@@ -290,3 +290,74 @@ def migrate_to_version_3(connection: sqlite3.Connection) -> None:
         END
         """
     )
+
+def migrate_to_version_4(connection: sqlite3.Connection) -> None:
+    """
+    Add conversation and displayed-result-list storage.
+
+    The caller owns the transaction.
+    """
+    connection.execute(
+        """
+        CREATE TABLE conversations (
+            conversation_id TEXT PRIMARY KEY,
+            created_at_utc TEXT NOT NULL
+        )
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE TABLE result_lists (
+            result_id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            result_type TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL,
+
+            FOREIGN KEY (conversation_id)
+                REFERENCES conversations(conversation_id)
+        )
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE TABLE result_list_items (
+            result_id TEXT NOT NULL,
+
+            position INTEGER NOT NULL
+                CHECK (
+                    typeof(position) = 'integer'
+                    AND position > 0
+                ),
+
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+
+            PRIMARY KEY (result_id, position),
+
+            FOREIGN KEY (result_id)
+                REFERENCES result_lists(result_id)
+        )
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE TABLE displayed_result_events (
+            display_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            result_id TEXT NOT NULL UNIQUE,
+            displayed_at_utc TEXT NOT NULL,
+
+            FOREIGN KEY (result_id)
+                REFERENCES result_lists(result_id)
+        )
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE INDEX idx_result_lists_conversation_type
+        ON result_lists (conversation_id, result_type)
+        """
+    )
