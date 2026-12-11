@@ -90,3 +90,15 @@ def get_zone_capacity_insight(
     )
 
     return success_response(result)
+
+@router.get("/inbound")
+def get_inbound_insight():
+    result = run_insight_tool(
+        get_database_path(),
+        request=InsightToolRequest(
+            capability="INS-01",
+            arguments={},
+        ),
+    )
+
+    return success_response(result)

@@ -58,3 +58,10 @@ class ZoneCapacityArguments(BaseModel):
         default=None,
         min_length=1,
     )
+    
+class InboundArguments(BaseModel):
+    """
+    The current inbound snapshot has no additional filters.
+    """
+
+    model_config = ConfigDict(extra="forbid")

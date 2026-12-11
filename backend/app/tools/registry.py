@@ -17,7 +17,8 @@ from app.tools.count_discrepancies import count_discrepancy_tool
 from app.tools.daily_plan import daily_plan_tool
 from app.tools.contracts import ZoneCapacityArguments
 from app.tools.zone_capacity import zone_capacity_tool
-
+from app.tools.contracts import InboundArguments
+from app.tools.inbound import inbound_tool
 InsightHandler = Callable[
     [sqlite3.Connection, RequestClock, Any],
     dict[str, Any],
@@ -32,6 +33,10 @@ class InsightToolDefinition:
 
 _INSIGHT_TOOLS = MappingProxyType(
     {
+        "INS-01": InsightToolDefinition(
+            input_model=InboundArguments,
+            handler=inbound_tool,
+        ),
         "INS-02": InsightToolDefinition(
             input_model=DailyPlanArguments,
             handler=daily_plan_tool,
