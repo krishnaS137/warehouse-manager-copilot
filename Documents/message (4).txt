@@ -1,0 +1,840 @@
+WAREHOUSE MANAGER COPILOT: PHASE 4 HANDOFF DOCUMENT (v1.0, 9 Dec 2026)
+0. How to use this document
+
+Paste it at the start of the Phase 5 chat, together with:
+
+the assignment PDF (AINSERS Warehouse Manager Copilot);
+the roadmap (warehouse-copilot-roadmap.md);
+the Phase 2 Requirements document (v1.0).
+
+This document holds everything decided and discussed through Phase 4: working rules, decisions, the full data model (SQL), the seed specification, master data, the coverage check, and the Phase 5 brief. Phases 0, 1, 2 and 4 are complete. The next task is Phase 5: architecture and AI design.
+
+1. Who and how: working rules for the AI
+Krishna is a software engineer who knows frontend and backend. The AI/agent side is new to him and he wants to learn while building.
+The assignment is individual. Deadline: 1 to 2 days from 9 Dec 2026. He can give whole days to it.
+Language: Python (decided).
+Budget for model APIs: zero. Research free options. The Gemini free tier is his starting point. Backup models are needed for rate limits (NFR-6).
+The assignment's tech stack is only a suggestion. He is open to other, more advanced tools, and wants hands-on experience with whatever is chosen.
+For every AI agent or AI engineering item in the architecture or workflow, give a one-shot video and a mini project video tutorial. Phase 3 (learning) was skipped for time, so each technique is learned as it is built. Verify links by search, and never invent URLs.
+Working rules:
+Be precise and short.
+Ask him to confirm before big changes.
+Ask for existing code before writing anything that touches it.
+Revert to a stable state rather than iterating on a broken one.
+Give code as plain text in chat, not as created files.
+Keep schemas clean and non-redundant, and push back on over-engineering.
+No code is written until the Phase 6 blueprint is approved.
+He said: "we are not making this project just for the demo". The system must behave like a real warehouse system. Every exception must emerge from data and rules, with no coupling to scenarios.
+2. The assignment in brief
+
+Build a chat assistant for one warehouse (WH-01), with WH-02 as a transfer location only.
+
+Agents: a coordinator plus two specialist agents. The Insights agent is read-only and the Execution agent writes.
+Scope: all 30 activities: 10 insights (INS-01 to 10) and 20 actions (ACT-11 to 30).
+Data and integrations: fictional data with persistent mock integrations (ERP/OMS, WMS, TMS with HR, Task desk). A mock write must persist and be retrievable.
+Context: follow-ups keep context, and ambiguity must be clarified.
+Action flow: collect missing details, preview, approval, mock-system call, saved change, reference ID and status. Rejection leaves business data unchanged.
+Required example flow: "Which picking bins are low?" then "Assign replenishment to Ravi", resolved from context, preview, approval, task ID returned and retrievable.
+Engineering expectations: structured tool inputs and outputs, deterministic calculations (the model never invents figures), ID, quantity, stock and capacity validation, warehouse scope, duplicate prevention, error handling, logging, and secrets kept out of source.
+Six deliverables:
+requirements, assumptions and plan;
+architecture diagram, agent roles, workflows and tool/API contracts;
+runnable code, sample data and README;
+tests and results for all 30 activities (including missing data, denied approval, tool failure and duplicates);
+AI usage evidence (prompts, generated work, reviews, fixes);
+short demo and known limitations.
+Frameworks and tools in the PDF are suggestions, not requirements. No provider, MCP server, vector database or RAG is mandated.
+3. Phase status and artefacts
+Phase	Status	Output
+0	Done	Working agreement (section 1)
+1	Done	Assignment understood
+2	Done	Requirements v1.0 (54 pages): 24 decisions, 10 INS, 20 ACT, EXT-01, 31 user journeys UJ-01 to UJ-31, 13 NFRs
+3	Skipped for time	Learn each technique while building
+4	Done (this document)	Data model, reference data, seed spec, master data, coverage check
+5	Next	Architecture and AI design (section 10)
+6 to 8	Later	Safety, tests, build plan (6); build in increments (7); verify and submit (8)
+
+Other artefacts from the earlier chat:
+
+Traceability matrix (xlsx): the 30 activities mapped to requirement, journey and test. Test IDs and results are filled in later. It is a living file.
+AI usage log (editable doc): started for deliverable 5. He must paste the original prompts from the earlier chat into rows 1 and 2, because the AI could not see them. Keep it updated from Phase 5 onward.
+Master-data spreadsheet: not generated as a file. The master data is in section 8.3 of this document. The seed script can export CSVs.
+4. Phase 2 digest (the PDF he will paste has full detail)
+
+Decisions D1 to D24, one line each
+
+ID	Decision
+D1	Real clock in Asia/Kolkata, no hardcoded demo date. Seed script generates history around any date. Tests inject a clock.
+D2	usable = on-hand minus expired, quarantined, damaged, held. available = usable minus reserved. Low when available ≤ 0 or below SKU minimum.
+D3	Option B: creating records never changes stock. Stock changes only when the manager closes a task or request through ACT-29, or at the ACT-25 handover.
+D4	Previews wait with no timer. Approval re-checks every rule. If anything changed, the approval is refused and a fresh preview is shown. Approval is bound to the exact content. Pending previews survive restarts.
+D5	Rejection changes no business record, only an audit entry.
+D6	Transfers: bin to bin, WH-01 to WH-02, WH-02 to WH-01. WH-02 is tracked per SKU. A transfer with neither end in WH-01 is refused.
+D7	Near-full 85%, ageing more than 60 days, slow-moving no pick in 14 days, near-expiry within 30 days, order risk window 4 hours.
+D8	Zone fullness counts only pick and reserve zones. Held zones are reported separately.
+D9	Off-shift, on-leave or unskilled assignee is blocked. Overloaded is a warning only.
+D10	Shifts 06 to 14 and 14 to 22, 7 productive hours, seven roles, skills checked by code. Staff count changed to 10 in Phase 4.
+D11	Standard rates convert work to hours.
+D12	One SKU per bin, several batches allowed.
+D13	Four mock modules over one database, so one action is one atomic write.
+D14	Conversation memory: last 10 turns plus structured working memory (numbered results, focus, pending preview).
+D15	Reference IDs: formats now defined (section 6.1).
+D16	Proactive suggestions: ready-to-approve previews, never executed without approval.
+D17	Notifications only when a person must act or know.
+D18	Operating hours 06:00 to 22:00.
+D19	Hybrid putaway: home pick bin first, then same-SKU reserve bin, then an empty reserve bin.
+D20	Any non-zero count difference is a discrepancy. 10% or more suggests a recount first.
+D21	ACT-11 can reschedule (cancel old, book new, one write).
+D22	ACT-29 completion is its own approved action. It is labelled "simulated floor confirmation". Every stock change goes in the ledger.
+D23	EXT-01: mock supplier or carrier message, same outbox and approval gate, not one of the 30.
+D24	Completion paths: unloading receipt, order status advance on pick/pack/load close, ACT-25 dispatch deduction. Confirmed (Phase 2 text still says "Proposed" in one place; ignore that).
+
+Common rules (full text in the Phase 2 doc)
+
+IC-1 to IC-6 (insights):
+code computes every figure;
+every answer shows an as-of time, period, figures and dates;
+each answer offers 1 to 3 recommendations pointing to an ACT;
+empty results state the rule used, and missing data is named, never estimated;
+the Insights agent has read tools only;
+follow-ups reuse the stored results.
+AC-1 to AC-13 (actions):
+one question for all missing fields;
+validation in code;
+preview, with warnings;
+approval is a user action on one specific preview, and the model cannot approve;
+one atomic write, then read-back, then return the reference;
+rejection writes an audit entry only;
+duplicates are blocked and the existing ID shown;
+failures are never reported as success;
+everything is logged with a correlation ID;
+scope is WH-01 only, except transfers to or from WH-02;
+notifications per the table in Phase 2 section 7;
+several items give one preview with one line per item;
+completion follows the same rules.
+REC-1 to REC-6: the copilot offers at most 3 ready previews per answer, each with its reason, never for a target with open work.
+Journeys: UJ-01 (the PDF flow) to UJ-31, including UJ-05 (two staff named Ravi), UJ-11 (write failure), UJ-12 (state changes before approval), UJ-26 (scope and approval bypass), UJ-27 (model rate-limited), UJ-28 (restart), UJ-29 (EXT-01), UJ-30 (completion moves stock), UJ-31 (completion refused on re-validation).
+NFR-1 to NFR-13: deterministic calculation, real time, seed data, persistence, secrets in env vars, free-model limits, audit and logging, simple web UI, reproducible setup, tests, approval safety, privacy, stock integrity.
+5. Phase 4 decisions and overrides of Phase 2
+ID	Decision
+D25	10 staff (5 per shift) instead of 8. With 4 per shift and weekly offs, a shift would be understaffed every day. To revert, delete EMP-09 and EMP-10.
+D26	Stock status is derived from zone type plus expiry date. There is no status column.
+D27	wms_stock is the current balance per (batch, bin). The ledger starts with an OPENING snapshot at the start of the history window, so reconciliation holds from row one.
+D28	Reservations are derived from open order lines (status not DISPATCHED or CANCELLED). No reservation table.
+D29	Zone codes RET (returns) and HLD (discrepancy hold), to avoid clashing with ID prefixes RTN- and DSC-.
+D30	Perishable SKUs cannot be transferred WH-02 to WH-01, because WH-02 has no expiry data. Non-perishables create a new batch on receipt.
+D31	Seed profiles (demo, clean, test) change only generator parameters and add ordinary pinned rows. The app never reads a scenario. A worldsim CLI simulates external events.
+D32	One primary skill per person (carries the 7 hours). Other skills are unlimited in the schema (generator caps at 3). Replaces "up to two secondary skills".
+D33	Perishable batches carry 60 to 180 days of remaining life at receipt.
+D34	wms_bin.min_units defines a low pick bin (25% of capacity by default).
+
+Where Phase 4 overrides Phase 2 text
+
+Phase 2 says	Phase 4 says
+8 staff, 4 per shift (D10, NFR-3, roster maths)	10 staff, 5 per shift
+"up to two secondary skills"	one primary plus other skills
+"Chilled dairy"	Packaged dairy (long-life)
+D15 deferred	formats in section 6.1
+Zone names RTN and DSC	RET and HLD
+Batch status AVAILABLE, EXPIRED, QUARANTINED, DAMAGED, RETURN_PENDING, HOLD	same values, but derived from location and expiry
+"On-hand" ambiguity	on-hand excludes STAGED (received, not yet put away). Staged is a separate column.
+6. Data model
+6.1 Principles and conventions
+One SQLite file, standard SQL. Foreign keys on, CHECK constraints on every status list, triggers only where a constraint cannot express the rule. It ports to PostgreSQL.
+Why SQLite (put in the architecture document):
+atomic multi-table writes (D13);
+integrity in the engine (partial unique indexes block duplicates even if code has a bug);
+persistence with no server (restart test);
+one-command setup;
+right size (24 SKUs, tens of thousands of rows);
+the known limit is one writer at a time, which suits one manager, and production would use PostgreSQL.
+Nothing is stored that can be derived. Stock status, reservations, zone fill and shift capacity are views or derived.
+Stored balance plus ledger (K3). wms_stock is the balance, so reads are one indexed sum. wms_movement is append-only history written in the same transaction. A test proves they always agree (NFR-13). Views make insight queries one line.
+Time. Timestamps are UTC text (2026-12-09T08:10:22Z). Business dates (expiry, receipt, plan, roster) are IST text (2026-12-09). The app writes today's IST date into sys_clock at the start of each request (real clock, or the injected clock in tests, or a demo override). The views read it.
+Append-only: sys_audit, wms_movement and task_history reject UPDATE and DELETE by trigger.
+IDs. sys_counter allocates inside the writing transaction: PREFIX- plus 6 digits. Created records: TSK task, TKT ticket, ADJ adjustment, QDR quarantine or disposal, TRF transfer, COV coverage, APT appointment, DSP dispatch slot, HOV handover, DSC discrepancy, MSG message, MOV stock movement, CNT count, RPR reprioritisation, PRV preview, AUD audit. Business keys: SKU-1001, LOT-yymmdd-nn, PCK-A-01, DOCK-1 to 4, SO- orders, PO- purchase orders, DLV- deliveries, RTN- returns, EMP-01 to 10, SUP- suppliers, CAR- carriers, OPS-01.
+Chat shows plain English. The reference ID appears once at the end ("I've assigned the replenishment to Ravi Naik, reference TSK-000123"). The copilot never uses IDs as its way of speaking.
+Failure injection (UJ-11) is a test-only switch in the DB wrapper (FAIL_WRITE_AT=<action>:<step> raises before commit). It is not in the schema and not in the seed. A write failure is an event, not a fact about the data, so it cannot be seeded.
+External events. Deliveries arriving, orders placed, returns received and hours logged happen outside the copilot. The worldsim CLI writes them through the same tables.
+6.2 Entity map
+HR        hr_shift, hr_skill, hr_staff, hr_staff_skill, hr_roster, hr_min_headcount, hr_labour_log, hr_coverage_request
+ERP/OMS   erp_customer, erp_order, erp_order_line, erp_purchase_order, erp_daily_plan, erp_reprioritisation
+TMS       tms_contact(SUPPLIER|CARRIER|OPS_MANAGER), tms_dock, tms_delivery, tms_delivery_line, tms_appointment,
+          tms_dispatch_slot, tms_handover
+WMS       wms_warehouse, wms_zone_type, wms_zone, wms_bin, wms_equipment, wms_sku, wms_batch, wms_stock, wms_wh2_stock,
+          wms_movement, wms_count, wms_discrepancy, wms_adjustment_request, wms_disposal_request, wms_transfer_request,
+          wms_return, wms_pick_line
+Task desk task_type_ref, task_task, task_line, task_ticket, task_history, task_outbox
+System    sys_setting, sys_clock, sys_counter, sys_conversation, sys_turn, sys_working_memory, sys_preview, sys_audit
+6.3 schema.sql (the comments are the data dictionary)
+sql
+PRAGMA foreign_keys = ON;
+
+-- ======================= SYSTEM =======================
+CREATE TABLE sys_setting (key TEXT PRIMARY KEY, value TEXT NOT NULL, note TEXT);
+CREATE TABLE sys_clock   (id INTEGER PRIMARY KEY CHECK (id=1), business_date TEXT NOT NULL); -- IST date, set per request
+CREATE TABLE sys_counter (prefix TEXT PRIMARY KEY, next_no INTEGER NOT NULL DEFAULT 1);
+-- id = prefix || '-' || printf('%06d', n). UPDATE sys_counter SET next_no=next_no+1 WHERE prefix=? RETURNING next_no-1
+
+CREATE TABLE sys_conversation (conversation_id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+CREATE TABLE sys_turn (
+  conversation_id TEXT NOT NULL REFERENCES sys_conversation, turn_no INTEGER NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('MANAGER','COPILOT')), text TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, turn_no));
+CREATE TABLE sys_working_memory (            -- D14: numbered latest results, current focus, pending preview
+  conversation_id TEXT PRIMARY KEY REFERENCES sys_conversation, memory_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE sys_preview (                   -- D4: approval bound to exact content
+  preview_id TEXT PRIMARY KEY,               -- PRV-
+  conversation_id TEXT NOT NULL REFERENCES sys_conversation,
+  action_code TEXT NOT NULL,                 -- 'ACT-16', 'EXT-01', ...
+  payload_json TEXT NOT NULL, content_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('PENDING','APPROVED','REJECTED','SUPERSEDED','REFUSED')),
+  result_ref TEXT,                           -- reference returned on approval; repeat approve returns it, writes nothing
+  correlation_id TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT);
+CREATE UNIQUE INDEX ux_preview_one_pending ON sys_preview(conversation_id) WHERE status='PENDING';
+
+CREATE TABLE sys_audit (                     -- AC-9 / NFR-7: agent calls, tool calls, decisions, results
+  audit_id TEXT PRIMARY KEY,                 -- AUD-
+  correlation_id TEXT NOT NULL, ts TEXT NOT NULL,
+  actor TEXT NOT NULL CHECK (actor IN ('MANAGER','AGENT','TOOL','SYSTEM','EXTERNAL')),
+  event_type TEXT NOT NULL,                  -- AGENT_CALL, TOOL_CALL, PREVIEW, APPROVED, REJECTED, REFUSED, WRITE_OK, WRITE_FAILED, ...
+  entity_ref TEXT, detail_json TEXT);
+CREATE INDEX ix_audit_corr ON sys_audit(correlation_id);
+
+-- ======================= HR =======================
+CREATE TABLE hr_shift (shift_code TEXT PRIMARY KEY, start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+  productive_hours REAL NOT NULL CHECK (productive_hours>0));
+CREATE TABLE hr_skill (skill TEXT PRIMARY KEY);
+CREATE TABLE hr_staff (
+  staff_id TEXT PRIMARY KEY,                 -- EMP-01..
+  full_name TEXT NOT NULL, shift_code TEXT NOT NULL REFERENCES hr_shift,   -- default shift
+  weekly_off_dow INTEGER CHECK (weekly_off_dow BETWEEN 0 AND 6),           -- 0=Mon
+  active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE hr_staff_skill (
+  staff_id TEXT NOT NULL REFERENCES hr_staff, skill TEXT NOT NULL REFERENCES hr_skill,
+  is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0,1)),       -- primary skill gets the person's hours
+  PRIMARY KEY (staff_id, skill));
+CREATE UNIQUE INDEX ux_one_primary_skill ON hr_staff_skill(staff_id) WHERE is_primary=1;
+CREATE TABLE hr_roster (                     -- one row per person per date; no row = not scheduled
+  staff_id TEXT NOT NULL REFERENCES hr_staff, work_date TEXT NOT NULL,
+  shift_code TEXT NOT NULL REFERENCES hr_shift,
+  status TEXT NOT NULL CHECK (status IN ('ON_SHIFT','LEAVE','OFF')),
+  PRIMARY KEY (staff_id, work_date));
+CREATE TABLE hr_min_headcount (shift_code TEXT NOT NULL REFERENCES hr_shift, skill TEXT NOT NULL REFERENCES hr_skill,
+  min_count INTEGER NOT NULL CHECK (min_count>=0), PRIMARY KEY (shift_code, skill));
+CREATE TABLE hr_labour_log (                 -- INS-08 denominator: hours actually logged on an activity
+  staff_id TEXT NOT NULL REFERENCES hr_staff, work_date TEXT NOT NULL,
+  activity TEXT NOT NULL,                    -- a task_type
+  hours_logged REAL NOT NULL CHECK (hours_logged>=0), PRIMARY KEY (staff_id, work_date, activity));
+CREATE TABLE hr_coverage_request (           -- ACT-27 COVERAGE
+  cov_id TEXT PRIMARY KEY, work_date TEXT NOT NULL, shift_code TEXT NOT NULL REFERENCES hr_shift,
+  skill TEXT NOT NULL REFERENCES hr_skill, headcount INTEGER NOT NULL CHECK (headcount>0), reason TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('PENDING','FULFILLED','REJECTED','CANCELLED')),
+  created_at TEXT NOT NULL, closed_at TEXT);
+CREATE UNIQUE INDEX ux_cov_open ON hr_coverage_request(work_date, shift_code, skill) WHERE status='PENDING';
+
+-- ======================= TMS =======================
+CREATE TABLE tms_contact (
+  contact_id TEXT PRIMARY KEY,               -- SUP-01, CAR-01, OPS-01
+  kind TEXT NOT NULL CHECK (kind IN ('SUPPLIER','CARRIER','OPS_MANAGER')),
+  name TEXT NOT NULL, contact_person TEXT, email TEXT);                    -- email NULL allowed (EXT-01 refuses)
+CREATE TABLE tms_dock (dock_id TEXT PRIMARY KEY, direction TEXT NOT NULL CHECK (direction IN ('INBOUND','OUTBOUND')),
+  active INTEGER NOT NULL DEFAULT 1);
+
+-- ======================= ERP/OMS =======================
+CREATE TABLE erp_customer (customer_id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE erp_purchase_order (po_id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL REFERENCES tms_contact, created_date TEXT NOT NULL);
+CREATE TABLE erp_order (
+  order_id TEXT PRIMARY KEY,                 -- SO-
+  customer_id TEXT NOT NULL REFERENCES erp_customer, created_at TEXT NOT NULL,
+  cutoff_at TEXT,                            -- NULL => 'not assessed' (INS-03)
+  priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('LOW','NORMAL','HIGH','URGENT')),
+  status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','PICKING','PICKED','PACKING','PACKED','LOADED','DISPATCHED','CANCELLED')),
+  dispatched_at TEXT);
+CREATE INDEX ix_order_status ON erp_order(status, cutoff_at);
+CREATE TABLE erp_order_line (order_id TEXT NOT NULL REFERENCES erp_order, line_no INTEGER NOT NULL,
+  sku_id TEXT NOT NULL REFERENCES wms_sku, qty INTEGER NOT NULL CHECK (qty>0), PRIMARY KEY (order_id, line_no));
+CREATE TABLE erp_daily_plan (plan_date TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('RECEIVING','DISPATCH')),
+  planned_units INTEGER NOT NULL CHECK (planned_units>=0), PRIMARY KEY (plan_date, kind));  -- no row = plan missing
+CREATE TABLE erp_reprioritisation (rpr_id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES erp_order,
+  old_priority TEXT NOT NULL, new_priority TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL);
+
+CREATE TABLE tms_delivery (
+  delivery_id TEXT PRIMARY KEY,              -- DLV-
+  po_id TEXT NOT NULL REFERENCES erp_purchase_order, supplier_id TEXT NOT NULL REFERENCES tms_contact,
+  expected_at TEXT,                          -- NULL => listed separately in INS-01
+  status TEXT NOT NULL CHECK (status IN ('EXPECTED','SCHEDULED','ARRIVED','UNLOADING','RECEIVED','PARTIAL','CANCELLED')),
+  arrived_at TEXT, received_at TEXT);
+CREATE INDEX ix_delivery_status ON tms_delivery(status, expected_at);
+CREATE TABLE tms_delivery_line (
+  delivery_id TEXT NOT NULL REFERENCES tms_delivery, line_no INTEGER NOT NULL,
+  sku_id TEXT NOT NULL REFERENCES wms_sku, expected_qty INTEGER NOT NULL CHECK (expected_qty>0),
+  expiry_date TEXT,                          -- from the supplier's advance notice; becomes the batch expiry
+  received_qty INTEGER CHECK (received_qty>=0), batch_id TEXT REFERENCES wms_batch,   -- set when receipt is closed
+  PRIMARY KEY (delivery_id, line_no));
+CREATE TABLE tms_appointment (
+  apt_id TEXT PRIMARY KEY, delivery_id TEXT NOT NULL REFERENCES tms_delivery, dock_id TEXT NOT NULL REFERENCES tms_dock,
+  start_at TEXT NOT NULL, end_at TEXT NOT NULL CHECK (end_at>start_at),
+  status TEXT NOT NULL CHECK (status IN ('BOOKED','RESCHEDULED','CANCELLED','COMPLETED')), created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX ux_apt_one_booked ON tms_appointment(delivery_id) WHERE status='BOOKED';
+CREATE TRIGGER trg_apt_clash BEFORE INSERT ON tms_appointment
+WHEN NEW.status='BOOKED' AND EXISTS (SELECT 1 FROM tms_appointment a WHERE a.dock_id=NEW.dock_id
+     AND a.status='BOOKED' AND a.start_at<NEW.end_at AND a.end_at>NEW.start_at)
+BEGIN SELECT RAISE(ABORT,'dock clash'); END;   -- reschedule: mark old RESCHEDULED first, then insert new, same transaction
+CREATE TABLE tms_dispatch_slot (
+  dsp_id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES erp_order, dock_id TEXT NOT NULL REFERENCES tms_dock,
+  carrier_id TEXT NOT NULL REFERENCES tms_contact, start_at TEXT NOT NULL, end_at TEXT NOT NULL CHECK (end_at>start_at),
+  status TEXT NOT NULL CHECK (status IN ('BOOKED','CANCELLED','COMPLETED')), created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX ux_slot_one_booked ON tms_dispatch_slot(order_id) WHERE status='BOOKED';
+CREATE TRIGGER trg_slot_clash BEFORE INSERT ON tms_dispatch_slot
+WHEN NEW.status='BOOKED' AND EXISTS (SELECT 1 FROM tms_dispatch_slot a WHERE a.dock_id=NEW.dock_id
+     AND a.status='BOOKED' AND a.start_at<NEW.end_at AND a.end_at>NEW.start_at)
+BEGIN SELECT RAISE(ABORT,'dock clash'); END;
+CREATE TABLE tms_handover (hov_id TEXT PRIMARY KEY, order_id TEXT NOT NULL UNIQUE REFERENCES erp_order,
+  carrier_id TEXT NOT NULL REFERENCES tms_contact, reference_no TEXT NOT NULL UNIQUE,   -- shipment reference given by the manager
+  handed_over_at TEXT NOT NULL, created_at TEXT NOT NULL);
+
+-- ======================= WMS =======================
+CREATE TABLE wms_warehouse (wh_id TEXT PRIMARY KEY, name TEXT NOT NULL, is_managed INTEGER NOT NULL);
+CREATE TABLE wms_zone_type (
+  zone_type TEXT PRIMARY KEY,
+  counts_in_fullness INTEGER NOT NULL,       -- D8
+  stock_class TEXT NOT NULL CHECK (stock_class IN ('AVAILABLE','STAGED','QUARANTINED','DAMAGED','RETURN_PENDING','HOLD','NONE')));
+CREATE TABLE wms_zone (zone_code TEXT PRIMARY KEY, wh_id TEXT NOT NULL REFERENCES wms_warehouse,
+  name TEXT NOT NULL, zone_type TEXT NOT NULL REFERENCES wms_zone_type);
+CREATE TABLE wms_sku (
+  sku_id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+  is_perishable INTEGER NOT NULL CHECK (is_perishable IN (0,1)),
+  min_level INTEGER CHECK (min_level>=0),    -- NULL => stock-out check only (INS-04)
+  primary_supplier_id TEXT REFERENCES tms_contact);
+CREATE TABLE wms_bin (
+  bin_id TEXT PRIMARY KEY, zone_code TEXT NOT NULL REFERENCES wms_zone,
+  capacity_units INTEGER NOT NULL CHECK (capacity_units>0),
+  home_sku_id TEXT REFERENCES wms_sku,       -- pick bins only: the SKU's home bin (D19)
+  min_units INTEGER CHECK (min_units>=0),    -- pick bins only: below this the bin is "low"
+  active INTEGER NOT NULL DEFAULT 1);
+CREATE UNIQUE INDEX ux_home_bin ON wms_bin(home_sku_id) WHERE home_sku_id IS NOT NULL;
+CREATE TABLE wms_equipment (equipment_id TEXT PRIMARY KEY, equipment_type TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE wms_batch (
+  batch_id TEXT PRIMARY KEY,                 -- LOT-yymmdd-nn
+  sku_id TEXT NOT NULL REFERENCES wms_sku, received_date TEXT,   -- NULL => not assessed for ageing
+  expiry_date TEXT);                          -- NULL for non-perishables; NULL on a perishable = data gap
+CREATE TABLE wms_stock (                     -- current balance, one row per batch per bin
+  batch_id TEXT NOT NULL REFERENCES wms_batch, bin_id TEXT NOT NULL REFERENCES wms_bin,
+  qty INTEGER NOT NULL CHECK (qty>=0), PRIMARY KEY (batch_id, bin_id));
+CREATE INDEX ix_stock_bin ON wms_stock(bin_id);
+CREATE TRIGGER trg_stock_sku_bin BEFORE INSERT ON wms_stock                 -- D12: one SKU per bin; pick bin = home SKU
+WHEN EXISTS (SELECT 1 FROM wms_batch nb WHERE nb.batch_id=NEW.batch_id AND (
+       EXISTS (SELECT 1 FROM wms_stock s JOIN wms_batch ob ON ob.batch_id=s.batch_id
+               WHERE s.bin_id=NEW.bin_id AND s.qty>0 AND ob.sku_id<>nb.sku_id)
+    OR EXISTS (SELECT 1 FROM wms_bin w WHERE w.bin_id=NEW.bin_id AND w.home_sku_id IS NOT NULL AND w.home_sku_id<>nb.sku_id)))
+BEGIN SELECT RAISE(ABORT,'bin holds a different SKU'); END;
+CREATE TRIGGER trg_stock_cap_ins AFTER INSERT ON wms_stock
+WHEN (SELECT SUM(qty) FROM wms_stock WHERE bin_id=NEW.bin_id) > (SELECT capacity_units FROM wms_bin WHERE bin_id=NEW.bin_id)
+BEGIN SELECT RAISE(ABORT,'bin capacity exceeded'); END;
+CREATE TRIGGER trg_stock_cap_upd AFTER UPDATE OF qty ON wms_stock
+WHEN (SELECT SUM(qty) FROM wms_stock WHERE bin_id=NEW.bin_id) > (SELECT capacity_units FROM wms_bin WHERE bin_id=NEW.bin_id)
+BEGIN SELECT RAISE(ABORT,'bin capacity exceeded'); END;
+CREATE TABLE wms_wh2_stock (sku_id TEXT PRIMARY KEY REFERENCES wms_sku, qty INTEGER NOT NULL CHECK (qty>=0));  -- D6: per SKU only
+
+CREATE TABLE wms_movement (                  -- append-only stock ledger
+  movement_id TEXT PRIMARY KEY,              -- MOV-
+  movement_type TEXT NOT NULL CHECK (movement_type IN ('OPENING','RECEIPT','PUTAWAY','REPLENISH','RETURN_IN','RETURN_RESTOCK',
+     'TRANSFER_BIN','TRANSFER_OUT','TRANSFER_IN','ADJUSTMENT','QUARANTINE','DISPOSAL','DISPATCH')),
+  sku_id TEXT NOT NULL REFERENCES wms_sku, batch_id TEXT REFERENCES wms_batch,
+  from_loc TEXT NOT NULL, to_loc TEXT NOT NULL,   -- a bin_id, or 'EXT' (outside the system), or 'WH-02'
+  qty INTEGER NOT NULL CHECK (qty>0), source_ref TEXT, correlation_id TEXT NOT NULL, created_at TEXT NOT NULL,
+  CHECK (from_loc<>to_loc),
+  CHECK (batch_id IS NOT NULL OR from_loc='WH-02' OR to_loc='WH-02'));
+CREATE INDEX ix_mov_sku ON wms_movement(sku_id);
+CREATE INDEX ix_mov_src ON wms_movement(source_ref);
+
+CREATE TABLE wms_count (
+  cnt_id TEXT PRIMARY KEY, bin_id TEXT NOT NULL REFERENCES wms_bin, sku_id TEXT NOT NULL REFERENCES wms_sku,
+  expected_qty INTEGER NOT NULL CHECK (expected_qty>=0),    -- system quantity when the count was created (M2)
+  counted_qty INTEGER CHECK (counted_qty>=0), status TEXT NOT NULL CHECK (status IN ('PLANNED','COMPLETED')),
+  task_id TEXT REFERENCES task_task, counted_by TEXT REFERENCES hr_staff, created_at TEXT NOT NULL, completed_at TEXT,
+  CHECK ((status='COMPLETED') = (counted_qty IS NOT NULL)));
+CREATE UNIQUE INDEX ux_count_open ON wms_count(bin_id) WHERE status='PLANNED';
+CREATE TABLE wms_discrepancy (
+  dsc_id TEXT PRIMARY KEY, delivery_id TEXT NOT NULL, line_no INTEGER NOT NULL,
+  disc_type TEXT NOT NULL CHECK (disc_type IN ('MISSING','EXCESS','DAMAGED')), qty INTEGER NOT NULL CHECK (qty>0),
+  notes TEXT, status TEXT NOT NULL CHECK (status IN ('OPEN','RESOLVED')), created_at TEXT NOT NULL,
+  FOREIGN KEY (delivery_id, line_no) REFERENCES tms_delivery_line);
+CREATE UNIQUE INDEX ux_dsc_open ON wms_discrepancy(delivery_id, line_no, disc_type) WHERE status='OPEN';
+CREATE TABLE wms_adjustment_request (
+  adj_id TEXT PRIMARY KEY, cnt_id TEXT NOT NULL REFERENCES wms_count, bin_id TEXT NOT NULL REFERENCES wms_bin,
+  sku_id TEXT NOT NULL REFERENCES wms_sku, batch_id TEXT NOT NULL REFERENCES wms_batch,
+  qty_change INTEGER NOT NULL CHECK (qty_change<>0),        -- counted minus expected, by code
+  reason TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('PENDING','FULFILLED','REJECTED','CANCELLED')),
+  created_at TEXT NOT NULL, closed_at TEXT);
+CREATE UNIQUE INDEX ux_adj_open ON wms_adjustment_request(cnt_id) WHERE status='PENDING';
+CREATE TABLE wms_disposal_request (
+  qdr_id TEXT PRIMARY KEY, request_type TEXT NOT NULL CHECK (request_type IN ('QUARANTINE','DISPOSAL')),
+  bin_id TEXT NOT NULL REFERENCES wms_bin, batch_id TEXT NOT NULL REFERENCES wms_batch, sku_id TEXT NOT NULL REFERENCES wms_sku,
+  qty INTEGER NOT NULL CHECK (qty>0), reason TEXT NOT NULL CHECK (reason IN ('EXPIRED','DAMAGED','QUALITY_FAIL','OTHER')),
+  note TEXT, target_bin_id TEXT NOT NULL REFERENCES wms_bin,   -- bin in quarantine or damaged zone, reserved at creation
+  status TEXT NOT NULL CHECK (status IN ('PENDING','FULFILLED','REJECTED','CANCELLED')), created_at TEXT NOT NULL, closed_at TEXT);
+CREATE UNIQUE INDEX ux_qdr_open ON wms_disposal_request(bin_id, batch_id, request_type) WHERE status='PENDING';
+CREATE TABLE wms_transfer_request (
+  trf_id TEXT PRIMARY KEY, transfer_type TEXT NOT NULL CHECK (transfer_type IN ('BIN_TO_BIN','TO_WH02','FROM_WH02')),
+  sku_id TEXT NOT NULL REFERENCES wms_sku, batch_id TEXT REFERENCES wms_batch,   -- NULL for FROM_WH02
+  qty INTEGER NOT NULL CHECK (qty>0), from_loc TEXT NOT NULL, to_loc TEXT NOT NULL,   -- bin_id or 'WH-02'
+  status TEXT NOT NULL CHECK (status IN ('PENDING','FULFILLED','REJECTED','CANCELLED')), created_at TEXT NOT NULL, closed_at TEXT,
+  CHECK (from_loc<>to_loc));
+CREATE UNIQUE INDEX ux_trf_open ON wms_transfer_request(from_loc, to_loc, sku_id) WHERE status='PENDING';
+CREATE TABLE wms_return (
+  rtn_id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES erp_order, sku_id TEXT NOT NULL REFERENCES wms_sku,
+  batch_id TEXT NOT NULL REFERENCES wms_batch, qty INTEGER NOT NULL CHECK (qty>0),
+  reason TEXT NOT NULL CHECK (reason IN ('DAMAGED','WRONG_ITEM','CUSTOMER_CHANGED_MIND','OTHER')),
+  status TEXT NOT NULL CHECK (status IN ('RECEIVED','CLOSED')), returned_at TEXT NOT NULL);
+CREATE TABLE wms_pick_line (                 -- picking events: slow-moving (last pick per SKU) and INS-08 numerators
+  pick_id INTEGER PRIMARY KEY AUTOINCREMENT, order_id TEXT NOT NULL REFERENCES erp_order, line_no INTEGER NOT NULL,
+  sku_id TEXT NOT NULL REFERENCES wms_sku, staff_id TEXT NOT NULL REFERENCES hr_staff,
+  qty INTEGER NOT NULL CHECK (qty>0), picked_at TEXT NOT NULL, is_error INTEGER NOT NULL DEFAULT 0 CHECK (is_error IN (0,1)));
+CREATE INDEX ix_pick_sku ON wms_pick_line(sku_id, picked_at);
+CREATE INDEX ix_pick_staff ON wms_pick_line(staff_id, picked_at);
+
+-- ======================= TASK DESK =======================
+CREATE TABLE task_type_ref (task_type TEXT PRIMARY KEY, skill TEXT NOT NULL REFERENCES hr_skill,
+  work_unit TEXT NOT NULL, rate_per_hour REAL NOT NULL CHECK (rate_per_hour>0));          -- D11 standard rates
+CREATE TABLE task_task (
+  task_id TEXT PRIMARY KEY,                  -- TSK-
+  task_type TEXT NOT NULL REFERENCES task_type_ref, title TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES hr_staff,
+  priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('LOW','NORMAL','HIGH','URGENT')),
+  due_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','IN_PROGRESS','BLOCKED','DONE','CANCELLED')),
+  work_units REAL NOT NULL CHECK (work_units>=0),        -- hours = work_units / rate_per_hour
+  linked_ref TEXT,                           -- delivery, order, batch, return or zone this task is about
+  target_key TEXT NOT NULL,                  -- duplicate-blocking key, e.g. delivery id, bin id, order id
+  outcome_json TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL, closed_at TEXT);
+CREATE UNIQUE INDEX ux_task_open_target ON task_task(task_type, target_key) WHERE status IN ('OPEN','IN_PROGRESS','BLOCKED');
+CREATE INDEX ix_task_owner ON task_task(owner_id, status, due_at);
+CREATE TABLE task_line (                     -- what a task moves: putaway and replenishment lines
+  task_id TEXT NOT NULL REFERENCES task_task, line_no INTEGER NOT NULL,
+  sku_id TEXT NOT NULL REFERENCES wms_sku, batch_id TEXT NOT NULL REFERENCES wms_batch,
+  qty INTEGER NOT NULL CHECK (qty>0), from_loc TEXT NOT NULL, to_loc TEXT NOT NULL, PRIMARY KEY (task_id, line_no));
+CREATE TABLE task_ticket (
+  tkt_id TEXT PRIMARY KEY, ticket_type TEXT NOT NULL CHECK (ticket_type IN ('MAINTENANCE','SAFETY')),
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('EQUIPMENT','ZONE')), target_id TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK (severity IN ('LOW','MEDIUM','HIGH','CRITICAL')),
+  status TEXT NOT NULL CHECK (status IN ('OPEN','IN_PROGRESS','ESCALATED','RESOLVED','CLOSED')),
+  owner_id TEXT NOT NULL REFERENCES hr_staff, description TEXT NOT NULL, created_at TEXT NOT NULL, closed_at TEXT);
+CREATE UNIQUE INDEX ux_ticket_open ON task_ticket(ticket_type, target_id) WHERE status IN ('OPEN','IN_PROGRESS','ESCALATED');
+CREATE TABLE task_history (                  -- append-only notes for any task, ticket or request (ACT-29)
+  history_id INTEGER PRIMARY KEY AUTOINCREMENT, entity_ref TEXT NOT NULL, note TEXT,
+  old_status TEXT, new_status TEXT, old_owner TEXT, new_owner TEXT, correlation_id TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX ix_hist_ref ON task_history(entity_ref);
+CREATE TABLE task_outbox (                   -- assignee notices, daily summary, supplier/carrier messages
+  msg_id TEXT PRIMARY KEY, msg_kind TEXT NOT NULL CHECK (msg_kind IN ('ASSIGNEE_NOTICE','DAILY_SUMMARY','EXTERNAL')),
+  recipient_id TEXT NOT NULL,                -- hr_staff.staff_id or tms_contact.contact_id
+  subject TEXT NOT NULL, body TEXT NOT NULL, linked_ref TEXT, purpose TEXT,
+  dup_key TEXT UNIQUE,                       -- e.g. 'SUMMARY|2026-12-09|OPS-01', 'EXT|DLV-000412|LATE_FOLLOWUP|2026-12-09'; resend adds '|r2'
+  status TEXT NOT NULL CHECK (status IN ('SENT')), correlation_id TEXT NOT NULL, created_at TEXT NOT NULL);
+
+-- ======================= APPEND-ONLY GUARDS =======================
+CREATE TRIGGER trg_audit_ro_u BEFORE UPDATE ON sys_audit      BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER trg_audit_ro_d BEFORE DELETE ON sys_audit      BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER trg_mov_ro_u   BEFORE UPDATE ON wms_movement   BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER trg_mov_ro_d   BEFORE DELETE ON wms_movement   BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER trg_hist_ro_u  BEFORE UPDATE ON task_history   BEGIN SELECT RAISE(ABORT,'append-only'); END;
+CREATE TRIGGER trg_hist_ro_d  BEFORE DELETE ON task_history   BEGIN SELECT RAISE(ABORT,'append-only'); END;
+6.4 Views
+sql
+-- every unit in WH-01 with its derived status. Status = where it sits + expiry (no status column anywhere)
+CREATE VIEW v_stock_detail AS
+SELECT s.bin_id, s.batch_id, b.sku_id, s.qty, b.received_date, b.expiry_date, z.zone_code, z.zone_type,
+  CASE WHEN t.stock_class='AVAILABLE' AND b.expiry_date IS NOT NULL
+            AND b.expiry_date < (SELECT business_date FROM sys_clock) THEN 'EXPIRED' ELSE t.stock_class END AS stock_status
+FROM wms_stock s JOIN wms_batch b ON b.batch_id=s.batch_id JOIN wms_bin n ON n.bin_id=s.bin_id
+JOIN wms_zone z ON z.zone_code=n.zone_code JOIN wms_zone_type t ON t.zone_type=z.zone_type
+WHERE s.qty>0 AND z.wh_id='WH-01';
+
+CREATE VIEW v_reserved AS                      -- reservations = open order lines
+SELECT l.sku_id, SUM(l.qty) AS reserved FROM erp_order_line l JOIN erp_order o ON o.order_id=l.order_id
+WHERE o.status NOT IN ('DISPATCHED','CANCELLED') GROUP BY l.sku_id;
+
+CREATE VIEW v_sku_stock AS                     -- INS-04 core. on_hand excludes STAGED (received, not yet put away)
+WITH a AS (SELECT sku_id,
+  SUM(CASE WHEN stock_status<>'STAGED' THEN qty ELSE 0 END) AS on_hand,
+  SUM(CASE WHEN stock_status='AVAILABLE' THEN qty ELSE 0 END) AS usable,
+  SUM(CASE WHEN stock_status='EXPIRED' THEN qty ELSE 0 END) AS expired,
+  SUM(CASE WHEN stock_status='QUARANTINED' THEN qty ELSE 0 END) AS quarantined,
+  SUM(CASE WHEN stock_status='DAMAGED' THEN qty ELSE 0 END) AS damaged,
+  SUM(CASE WHEN stock_status='RETURN_PENDING' THEN qty ELSE 0 END) AS return_pending,
+  SUM(CASE WHEN stock_status='HOLD' THEN qty ELSE 0 END) AS on_hold,
+  SUM(CASE WHEN stock_status='STAGED' THEN qty ELSE 0 END) AS staged
+  FROM v_stock_detail GROUP BY sku_id)
+SELECT k.sku_id, k.name, k.min_level,
+  COALESCE(a.on_hand,0) on_hand, COALESCE(a.usable,0) usable, COALESCE(a.expired,0) expired,
+  COALESCE(a.quarantined,0) quarantined, COALESCE(a.damaged,0) damaged, COALESCE(a.return_pending,0) return_pending,
+  COALESCE(a.on_hold,0) on_hold, COALESCE(a.staged,0) staged, COALESCE(r.reserved,0) reserved,
+  COALESCE(a.usable,0)-COALESCE(r.reserved,0) AS available,
+  CASE WHEN COALESCE(a.usable,0)-COALESCE(r.reserved,0) <= 0
+         OR (k.min_level IS NOT NULL AND COALESCE(a.usable,0)-COALESCE(r.reserved,0) < k.min_level)
+       THEN 1 ELSE 0 END AS is_low
+FROM wms_sku k LEFT JOIN a ON a.sku_id=k.sku_id LEFT JOIN v_reserved r ON r.sku_id=k.sku_id;
+
+CREATE VIEW v_bin_load AS
+SELECT b.bin_id, b.zone_code, z.zone_type, b.capacity_units, b.home_sku_id, b.min_units,
+  COALESCE(SUM(s.qty),0) AS units, b.capacity_units-COALESCE(SUM(s.qty),0) AS free_units
+FROM wms_bin b JOIN wms_zone z ON z.zone_code=b.zone_code LEFT JOIN wms_stock s ON s.bin_id=b.bin_id
+WHERE b.active=1 AND z.wh_id='WH-01' GROUP BY b.bin_id;
+
+CREATE VIEW v_zone_fill AS                     -- INS-05. counts_in_fullness=0 zones are the "held" list
+SELECT l.zone_code, l.zone_type, t.counts_in_fullness, SUM(l.capacity_units) AS capacity_units, SUM(l.units) AS units,
+  ROUND(100.0*SUM(l.units)/SUM(l.capacity_units),1) AS fill_pct,
+  SUM(CASE WHEN l.units>0 THEN 1 ELSE 0 END) AS bins_occupied, COUNT(*) AS bins_total
+FROM v_bin_load l JOIN wms_zone_type t ON t.zone_type=l.zone_type GROUP BY l.zone_code;
+
+CREATE VIEW v_pick_bin_status AS               -- INS-04 pick-bin half. Low = usable_qty < min_units (app also nets open replenishments)
+SELECT b.bin_id, b.home_sku_id AS sku_id, b.capacity_units, b.min_units,
+  COALESCE((SELECT SUM(d.qty) FROM v_stock_detail d WHERE d.bin_id=b.bin_id AND d.stock_status='AVAILABLE'),0) AS usable_qty,
+  COALESCE((SELECT SUM(d.qty) FROM v_stock_detail d WHERE d.sku_id=b.home_sku_id AND d.zone_type='RESERVE' AND d.stock_status='AVAILABLE'),0) AS usable_reserve_qty
+FROM wms_bin b JOIN wms_zone z ON z.zone_code=b.zone_code WHERE z.zone_type='PICK' AND b.active=1;
+
+CREATE VIEW v_commitment AS                    -- open work that will move stock; subtract from free source / free room
+SELECT 'TASK' AS kind, t.task_id AS ref, l.sku_id, l.batch_id, l.from_loc, l.to_loc, l.qty
+  FROM task_task t JOIN task_line l ON l.task_id=t.task_id
+  WHERE t.task_type IN ('PUTAWAY','REPLENISH') AND t.status IN ('OPEN','IN_PROGRESS','BLOCKED')
+UNION ALL SELECT 'TRANSFER', trf_id, sku_id, batch_id, from_loc, to_loc, qty FROM wms_transfer_request WHERE status='PENDING'
+UNION ALL SELECT 'DISPOSAL', qdr_id, sku_id, batch_id, bin_id, target_bin_id, qty FROM wms_disposal_request WHERE status='PENDING';
+
+CREATE VIEW v_shift_skill_staff AS             -- INS-09. headcount = anyone on shift holding the skill (eligibility);
+SELECT r.work_date, r.shift_code, k.skill,     -- primary_hours = capacity (a person's hours count once, under their primary skill)
+  COUNT(*) AS available_headcount,
+  SUM(CASE WHEN k.is_primary=1 THEN h.productive_hours ELSE 0 END) AS primary_hours
+FROM hr_roster r JOIN hr_staff_skill k ON k.staff_id=r.staff_id JOIN hr_shift h ON h.shift_code=r.shift_code
+WHERE r.status='ON_SHIFT' GROUP BY r.work_date, r.shift_code, k.skill;
+
+CREATE VIEW v_ledger_balance AS                -- NFR-13: must equal wms_stock exactly
+SELECT batch_id, loc, SUM(delta) AS qty FROM (
+  SELECT batch_id, to_loc AS loc, qty AS delta FROM wms_movement
+  UNION ALL SELECT batch_id, from_loc, -qty FROM wms_movement)
+WHERE loc NOT IN ('EXT','WH-02') GROUP BY batch_id, loc HAVING SUM(delta)<>0;
+
+Reconciliation test (all three results must be empty):
+
+sql
+SELECT batch_id, loc, qty FROM v_ledger_balance EXCEPT SELECT batch_id, bin_id, qty FROM wms_stock WHERE qty>0;
+SELECT batch_id, bin_id, qty FROM wms_stock WHERE qty>0 EXCEPT SELECT batch_id, loc, qty FROM v_ledger_balance;
+SELECT w.sku_id FROM wms_wh2_stock w WHERE w.qty <> COALESCE((SELECT SUM(CASE WHEN to_loc='WH-02' THEN qty ELSE 0 END)
+  - SUM(CASE WHEN from_loc='WH-02' THEN qty ELSE 0 END) FROM wms_movement m WHERE m.sku_id=w.sku_id),0);
+
+Query patterns the app code uses (not views, because they need parameters):
+
+Free source in a bin = stock in the bin minus the sum of v_commitment.qty where from_loc is that bin.
+Free room = free_units minus the sum where to_loc is that bin.
+Picking rate per picker per day = sum of wms_pick_line.qty that day divided by hr_labour_log.hours_logged where activity='PICK'. If hours are 0 or missing, the rate is "cannot calculate".
+Slow-moving SKU = on_hand above 0 and MAX(picked_at) older than 14 days, or no pick lines at all.
+Capacity hours for a skill and shift = primary_hours minus hours committed to the owner's open tasks (work_units divided by the task type's rate_per_hour). Headcount is for eligibility and minimums only.
+6.5 reference.sql (static reference data)
+sql
+INSERT INTO hr_shift VALUES ('MORNING','06:00','14:00',7),('EVENING','14:00','22:00',7);
+INSERT INTO hr_skill VALUES ('RECEIVING'),('FORKLIFT'),('PICKING'),('PACKING'),('LOADING'),('QC'),('RETURNS'),('COUNTING'),('SUPERVISION');
+INSERT INTO hr_min_headcount SELECT s.shift_code, m.skill, m.n FROM hr_shift s,
+  (SELECT 'RECEIVING' skill,1 n UNION SELECT 'FORKLIFT',1 UNION SELECT 'PICKING',2 UNION SELECT 'PACKING',1 UNION SELECT 'SUPERVISION',1) m;
+INSERT INTO wms_warehouse VALUES ('WH-01','Main Warehouse',1),('WH-02','WH-02 Satellite Store',0);
+INSERT INTO wms_zone_type VALUES ('PICK',1,'AVAILABLE'),('RESERVE',1,'AVAILABLE'),('STAGING',0,'STAGED'),('QUARANTINE',0,'QUARANTINED'),
+  ('DAMAGED',0,'DAMAGED'),('RETURNS',0,'RETURN_PENDING'),('DISCREPANCY',0,'HOLD'),('DOCK',0,'NONE');
+INSERT INTO task_type_ref VALUES
+ ('UNLOADING_RECEIPT','RECEIVING','units',150),('PUTAWAY','FORKLIFT','units',80),('REPLENISH','FORKLIFT','units',100),
+ ('PICK','PICKING','units',60),('PACK_VERIFY','PACKING','orders',20),('LOADING','LOADING','orders',10),
+ ('CYCLE_COUNT','COUNTING','bins',30),('QUALITY_INSPECTION','QC','batches',4),('RETURN_INSPECTION','RETURNS','units',40);
+INSERT INTO sys_setting VALUES
+ ('timezone','Asia/Kolkata',NULL),('op_start','06:00',NULL),('op_end','22:00',NULL),('near_full_pct','85','D7'),
+ ('ageing_days','60','D7'),('slow_days','14','D7'),('near_expiry_days','30','D7'),('order_risk_hours','4','D7'),
+ ('recount_pct','10','D20'),('warn_util_pct','85','INS-09'),('slot_step_min','30','B7'),('slot_min_min','30',NULL),
+ ('slot_max_min','120',NULL),('ops_manager_contact','OPS-01','ACT-30 default'),('clock_override','','demo only, empty = real clock');
+INSERT INTO sys_counter(prefix) VALUES ('TSK'),('TKT'),('ADJ'),('QDR'),('TRF'),('COV'),('APT'),('DSP'),('HOV'),('DSC'),
+ ('MSG'),('MOV'),('CNT'),('RPR'),('PRV'),('AUD'),('SO'),('PO'),('DLV'),('RTN');
+6.6 Stock movement rules (ledger)
+
+EXT means outside the system. A bin ID or WH-02 can appear on either side.
+
+Type	From	To	Triggered by
+OPENING	EXT	any bin or WH-02	seed, once per stock row
+RECEIPT	EXT	STG bin	ACT-29 close of an unloading task (creates the batch from the delivery line's expiry)
+PUTAWAY	STG bin	pick or reserve bin	ACT-29 close of a putaway task
+REPLENISH	reserve bin	pick bin	ACT-29 close of a replenishment task
+RETURN_IN	EXT	RET bin	external event (worldsim, seed)
+RETURN_RESTOCK	RET bin	sellable bin	ACT-29 close of a return inspection, outcome RESTOCK
+TRANSFER_BIN	bin	bin	ACT-29 fulfils transfer request
+TRANSFER_OUT	WH-01 bin	WH-02	ACT-29 fulfils transfer request
+TRANSFER_IN	WH-02	WH-01 bin	ACT-29 fulfils transfer request (non-perishables only, D30)
+ADJUSTMENT	EXT to bin (gain) or bin to EXT (loss)		ACT-29 fulfils adjustment request
+QUARANTINE	bin	QTN bin	ACT-29 fulfils disposal request of type QUARANTINE
+DISPOSAL	bin	DMG bin	ACT-29 fulfils disposal request of type DISPOSAL
+DISPATCH	pick or reserve bin	EXT	ACT-25 handover (earliest expiry first for perishables, otherwise oldest receipt first; pick bin first, then reserve)
+Count, quality-inspection, pick, pack and loading closes move no stock.
+There is no undo. A correction is a new adjustment request.
+Closing an already closed item is refused and shows the first result.
+Every close is re-validated at approval.
+6.7 Write pattern (all actions, EXT-01, ACT-29)
+with db.transaction():            # BEGIN IMMEDIATE
+    re-validate every rule against current rows (D4)  -> raise Refused(fresh preview) if changed
+    allocate IDs from sys_counter
+    INSERT/UPDATE business rows (+ wms_stock and wms_movement together for any stock change)
+    INSERT task_history (status/owner changes), task_outbox (only per Phase 2 section 7), sys_audit
+    UPDATE sys_preview SET status='APPROVED', result_ref=...
+COMMIT; then read back the created record; only then reply with the reference
+
+On any exception the whole transaction rolls back. The copilot says "not saved, retry?" (AC-8) and logs WRITE_FAILED.
+
+7. Seed specification
+7.1 Layout and commands
+db/schema.sql  db/reference.sql  seed/master_data/*.csv  seed/generate.py  seed/profiles.toml  seed/pins.toml
+copilot seed --date YYYY-MM-DD --days 21 --profile demo|clean|test [--rng-seed 42]
+copilot reset            # drop file, run schema + reference + seed
+copilot worldsim <event> # arrive-delivery | new-order | receive-return | log-hours | set-leave | complete-pick
+The generator uses a seeded RNG, so the same inputs give the same data. Everything is relative to the reference date and "now".
+If you seed outside operating hours, set clock_override so "now" falls between 06:00 and 22:00.
+The ledger starts with one OPENING row per batch and bin at window start (T minus 21 days, 06:00). Historic deliveries and orders are records with no ledger rows, because their stock effect is inside the opening snapshot.
+7.2 Generation order and volumes
+Step	Rule
+1	reference.sql, then master data (8.3): contacts, staff, skills, zones, bins, equipment, SKUs.
+2	Roster: 14 days back to 7 days ahead. Each person is ON_SHIFT on the default shift except the weekly off day (OFF). Leave rows are ordinary roster rows.
+3	Batches: 1 to 3 per SKU. Receipt dates over 90 days (a few over 60, most under 30). Perishables get expiry = receipt plus remaining life drawn from 60 to 180 days.
+4	Stock: each SKU holds 100 to 1500 units in its home pick bin plus 1 to 3 reserve bins. Held zones get a handful of batches. Fill levels are generator parameters (most zones 40 to 70%).
+5	Opening ledger and WH-02: one OPENING row per stock row. WH-02 has a quantity row for every SKU (some zero) and no bins.
+6	Orders: 25 to 40 a day (Sunday about half), 1 to 5 lines, 1 to 60 units per line, SKUs weighted by demand class. Priority mix LOW 10, NORMAL 70, HIGH 15, URGENT 5. Cutoffs 12:00, 16:00, 20:00. History is DISPATCHED (about 5% after cutoff). About 30 open orders today across all stages.
+7	Pick lines and labour log: every picked line gets a pick row for a picker on shift that day. Hours are logged per picker per day. Team rate about 50 to 65 units per hour, accuracy 94 to 99%. Four slow-class SKUs get no picks in the last 14 days.
+8	Deliveries: 4 to 8 a day (8 today), one PO each with 1 to 4 lines, expected 07:00 to 18:00, appointments 60 to 90 minutes. About 2 partial deliveries a week with discrepancy rows. Today's statuses follow expected time against now.
+9	Plans: one RECEIVING and one DISPATCH row per day, around the actual volume with noise.
+10	Counts, returns, tasks: completed counts over 14 days, 3 returns, 14 days of completed task history, about 12 open tasks today including 2 overdue.
+7.3 Profiles (parameters only, D31)
+	demo	clean	test
+Exception probabilities	raised, so every insight has results	zero: nothing late, low, expiring, discrepant or on leave	fixed fixtures
+Pins (7.4)	yes	no	no
+Size	full (24 SKUs, 21 days)	full	tiny (3 SKUs, 3 days) plus per-test builders
+
+The clean profile proves empty-result answers (UJ-13): "no overdue deliveries; rule used: ...".
+
+7.4 Pins (ordinary rows at offsets from now, demo only)
+
+The app cannot tell a pin from organic data.
+
+Offset or condition	Surfaces in
+2 deliveries expected 1 h and 3 h ago, status SCHEDULED or EXPECTED	INS-01 not arrived, UJ-29
+1 delivery expected 2 h ago, ARRIVED 1 h ago	INS-01 arrived and waiting
+1 PARTIAL delivery plus discrepancy	INS-01, ACT-13
+1 delivery with expected_at NULL	INS-01 listed separately
+Yesterday's receiving about 14% below plan, a few orders from yesterday's cutoff still open	INS-02 (UJ-14 deletes the plan row in a test)
+Orders: cutoff passed; cutoff within 4 h and not PACKED; a line larger than available; cutoff within 4 h with no slot; cutoff with no staffed shift left	INS-03 reasons a to e
+4 pick bins under min_units with reserve stock; 1 low bin without reserve; 1 SKU whose only stock is quarantined	INS-04
+Fill tuned: PCK-A about 87%, PCK-B about 84%, RSV-B about 90%, QTN about 90%	INS-05
+4 batches expiring in 5 to 28 days; 2 expired in place (one pick, one reserve); 1 expired yesterday; 4 batches over 60 days old	INS-06, UJ-19
+Counts: one at -10%, one at -5%, one matching, one superseded by a later match, one PLANNED; 1 open adjustment	INS-07, UJ-18
+Aditi's last 5 days at about 35 units per hour; one picker with 0 logged hours; others 50 to 65	INS-08, UJ-22
+Today: leave rows for Aditi and Farhan	INS-09, UJ-22
+1 CRITICAL SAFETY ticket, 1 MEDIUM MAINTENANCE ticket, 2 overdue tasks, 1 open transfer, 1 open replenishment	INS-10, UJ-10, UJ-25
+3 returns (DAMAGED, WRONG_ITEM, CUSTOMER_CHANGED_MIND)	UJ-23
+Unusable stock: 3 quarantined batches, 2 damaged, 2 returns pending, 1 on hold	INS-04, INS-05
+7.5 Worked examples (tests must reproduce)
+INS-04: on-hand 30, expired 4, reserved 20, min 10: usable 26, available 6, low, shortfall 4. On-hand 50, reserved 50: available 0, out of stock.
+INS-05: capacity 1000 holding 870 is 87.0%, flagged. 840 is 84.0%, not flagged.
+INS-08: 120 units in 2 h and 150 units in 3 h give 60 and 50 per hour. Team 270 / 5 = 54.0. 47 of 50 lines correct is 94%. Zero hours: cannot calculate.
+INS-09: workload 8.9 h against capacity 8 h is 111%, OVERLOADED. 7 of 8 h is 87.5%, WARNING. 6 of 8 h is 75%, OK. One of two pickers on leave: UNDERSTAFFED.
+UJ-30: after closing a putaway of 50, STG drops 50, the bin rises 50, and a PUTAWAY ledger row exists. The three reconciliation queries return nothing.
+7.6 Seed self-checks (end of seed)
+T-ROSTER: minimums met with any one person absent, for all 7 weekdays.
+T-RECON: the three reconciliation queries are empty.
+T-CAP: no bin over capacity.
+T-REF: every referenced ID exists.
+T-DUP: partial unique indexes hold on the seeded open work.
+T-COVER: demo gives at least one row for every insight. Clean gives none for the planted-exception insights.
+8. Warehouse and master data
+8.1 Layout (fixed)
+Zone	Type	Bins	Capacity per bin
+PCK-A	PICK	PCK-A-01 to 12	per SKU (8.3)
+PCK-B	PICK	PCK-B-01 to 12	per SKU (8.3)
+RSV-A	RESERVE	RSV-A-01 to 20	400 to 1000 (seeded)
+RSV-B	RESERVE	RSV-B-01 to 20	400 to 1000 (seeded)
+STG	STAGING	STG-01 to 06	600
+QTN	QUARANTINE	QTN-01 to 10	300
+DMG	DAMAGED	DMG-01 to 06	300
+RET	RETURNS	RET-01 to 08	200
+HLD	DISCREPANCY	HLD-01 to 04	300
+DOCK	DOCK	none (docks are in tms_dock)	n/a
+Docks: DOCK-1 and DOCK-2 INBOUND, DOCK-3 and DOCK-4 OUTBOUND. Appointment slots use 30-minute steps lasting 30 to 120 minutes.
+Equipment: FLT-1 to 3 forklifts, PJ-1 to 4 pallet jacks, DL-1 to 4 dock levellers, CNV-1 conveyor, LBL-1 and 2 label printers.
+WH-02 ("WH-02 Satellite Store") is one quantity row per SKU, no bins.
+There is no cold-storage zone (listed as a limitation).
+8.2 Contacts and customers
+ID	Kind	Name	Person	Email
+SUP-01	SUPPLIER	Sahyadri Foods Pvt Ltd	R. Kulkarni	orders@sahyadrifoods.example.com
+SUP-02	SUPPLIER	Konkan Dairy Co-op	M. Pawar	dispatch@konkandairy.example.com
+SUP-03	SUPPLIER	Deccan Pharma Distributors	S. Iyer	supply@deccanpharma.example.com
+SUP-04	SUPPLIER	Malabar Beverages Ltd	T. Nair	sales@malabarbev.example.com
+SUP-05	SUPPLIER	Gangetic Household Products	A. Sinha	orders@gangetic.example.com
+SUP-06	SUPPLIER	Aarav Personal Care	P. Menon	none (EXT-01 refusal case)
+CAR-01	CARRIER	Swift Haul Logistics	D. Patil	ops@swifthaul.example.com
+CAR-02	CARRIER	Bharat Freight Lines	K. Reddy	ops@bharatfreight.example.com
+CAR-03	CARRIER	Metro Express Cargo	N. Shah	ops@metroexpress.example.com
+CAR-04	CARRIER	Coastal Couriers	V. D'Souza	ops@coastalcouriers.example.com
+OPS-01	OPS_MANAGER	Anita Deshmukh (Operations Manager)	Anita Deshmukh	anita.deshmukh@copilot-demo.example.com
+
+Customers CUS-01 to CUS-10: Kalyan Mart, Sai Provision Stores, Greenleaf Supermarket, Om Sai Traders, Lotus Retail, Shivneri Stores, Metro Fresh Mart, Patil and Sons, Ganesh Kirana, Urban Basket. The user of the copilot is the unnamed "Warehouse Manager", who is not one of the staff.
+
+8.3 SKUs
+
+Demand class is generator-only (F fast, M medium, S slow), with average units per day.
+
+SKU min_level = 7 × average per day.
+Pick bin min_units = 25% of pick capacity.
+No money anywhere. The unit is single items ("eaches").
+SKU	Name	Category	Perish	Dmd (avg/day)	Supplier	Home bin	Pick cap
+SKU-1001	Basmati Rice 5 kg	Dry grocery	N	F 45	SUP-01	PCK-A-01	240
+SKU-1002	Whole Wheat Atta 5 kg	Dry grocery	N	F 50	SUP-01	PCK-A-02	240
+SKU-1003	Toor Dal 1 kg	Dry grocery	N	M 20	SUP-01	PCK-A-03	160
+SKU-1004	Sunflower Oil 1 L	Dry grocery	N	F 40	SUP-01	PCK-A-04	200
+SKU-1005	Masala Tea 250 g	Dry grocery	N	M 15	SUP-01	PCK-A-05	120
+SKU-1006	Mango Fruit Drink 1 L	Beverages	N	M 22	SUP-04	PCK-A-06	180
+SKU-1007	Packaged Drinking Water 1 L	Beverages	N	F 60	SUP-04	PCK-A-07	240
+SKU-1008	Instant Coffee 100 g	Beverages	N	S 6	SUP-04	PCK-A-08	80
+SKU-1009	Dish Wash Liquid 500 ml	Household	N	M 18	SUP-05	PCK-A-09	150
+SKU-1010	Floor Cleaner 1 L	Household	N	S 5	SUP-05	PCK-A-10	100
+SKU-1011	Laundry Detergent 1 kg	Household	N	M 16	SUP-05	PCK-A-11	140
+SKU-1012	Herbal Shampoo 200 ml	Personal care	N	M 14	SUP-06	PCK-A-12	120
+SKU-1013	Sandalwood Soap 100 g	Personal care	N	F 42	SUP-06	PCK-B-01	220
+SKU-1014	Fluoride Toothpaste 150 g	Personal care	N	M 24	SUP-06	PCK-B-02	160
+SKU-1015	Hand Sanitiser 100 ml	Personal care	N	S 4	SUP-06	PCK-B-03	90
+SKU-1016	UHT Toned Milk 1 L	Packaged dairy	Y	F 55	SUP-02	PCK-B-04	240
+SKU-1017	Salted Butter 100 g	Packaged dairy	Y	M 18	SUP-02	PCK-B-05	150
+SKU-1018	Processed Cheese Slices 200 g	Packaged dairy	Y	M 12	SUP-02	PCK-B-06	120
+SKU-1019	Cow Ghee 500 ml	Packaged dairy	Y	M 9	SUP-02	PCK-B-07	100
+SKU-1020	Paracetamol 500 mg Strip (10)	OTC health	Y	F 35	SUP-03	PCK-B-08	200
+SKU-1021	ORS Electrolyte Sachet	OTC health	Y	M 20	SUP-03	PCK-B-09	160
+SKU-1022	Cough Syrup 100 ml	OTC health	Y	S 6	SUP-03	PCK-B-10	90
+SKU-1023	Antacid Chewable Tablets Strip	OTC health	Y	M 14	SUP-03	PCK-B-11	140
+SKU-1024	Vitamin C Tablets Tube (20)	OTC health	Y	S 5	SUP-03	PCK-B-12	80
+
+That gives 7 fast, 12 medium and 5 slow SKUs, 9 perishables (medicine-style expiry), 6 suppliers, 4 carriers.
+
+8.4 Staff (10)
+
+* marks the primary skill, which carries the person's 7 productive hours. Weekly off days use 0 = Monday.
+
+ID	Name	Shift	Skills	Weekly off
+EMP-01	Ravi Naik	MORNING	PICKING*, FORKLIFT	Tue
+EMP-02	Shreya Bhatt	MORNING	SUPERVISION*, RECEIVING, COUNTING	Wed
+EMP-03	Vikram Joshi	MORNING	PACKING*, LOADING, PICKING	Thu
+EMP-04	Nandini Rao	MORNING	RECEIVING*, QC, RETURNS, SUPERVISION	Fri
+EMP-05	Karan Mehta	MORNING	FORKLIFT*, PICKING, PACKING, LOADING	Mon
+EMP-06	Aditi Sharma	EVENING	PICKING*, PACKING	Sat
+EMP-07	Farhan Sheikh	EVENING	COUNTING*, SUPERVISION, PICKING	Thu
+EMP-08	Pooja Desai	EVENING	PACKING*, LOADING, QC, RETURNS	Fri
+EMP-09	Ravi Chauhan	EVENING	FORKLIFT*, PICKING, RECEIVING	Mon
+EMP-10	Meera Kulkarni	EVENING	RECEIVING*, SUPERVISION, FORKLIFT	Tue
+Two Ravis exist on purpose (the PDF's example says "Ravi", and UJ-05 needs the ambiguity).
+With any single person absent, each shift still meets RECEIVING 1, FORKLIFT 1, PICKING 2, PACKING 1, SUPERVISION 1.
+Understaffing arises only when two or more people are out, or when work exceeds capacity.
+Capacity hours count each person once, under their primary skill. Secondary skills decide eligibility.
+9. Business rules and thresholds
+Settings: see reference.sql (near-full 85%, ageing 60 d, slow-moving 14 d, near-expiry 30 d, order risk 4 h, recount 10%, warning utilisation 85%).
+Standard rates per hour: unloading 150 units, putaway 80, replenishment 100, picking 60, packing 20 orders, loading 10 orders, cycle count 30 bins, quality inspection 4 batches, return inspection 40 units.
+Minimum per shift: RECEIVING 1, FORKLIFT 1, PICKING 2, PACKING 1, SUPERVISION 1.
+Utilisation: OK below 85%, WARNING 85 to 100%, OVERLOADED above 100%, UNDERSTAFFED when headcount is below the minimum.
+Replenishment suggestion: bin maximum minus current minus open replenishments, capped at the source's usable stock.
+Dispatch cutoffs: 12:00, 16:00, 20:00, per order.
+10. Coverage check (Phase 4 gate: passed)
+Item	Data it reads or writes
+INS-01	tms_delivery, tms_delivery_line, erp_purchase_order, tms_contact
+INS-02	erp_daily_plan, tms_delivery (received_at, lines), erp_order (dispatched_at, lines)
+INS-03	erp_order, erp_order_line, v_sku_stock, tms_dispatch_slot, v_shift_skill_staff
+INS-04	v_sku_stock, v_pick_bin_status, v_commitment
+INS-05	v_zone_fill (held zones are the counts_in_fullness=0 rows)
+INS-06	v_stock_detail, wms_pick_line (last pick)
+INS-07	wms_count, wms_adjustment_request
+INS-08	wms_pick_line, hr_labour_log, task_type_ref
+INS-09	v_shift_skill_staff, hr_min_headcount, task_task, task_type_ref, erp_order
+INS-10	all of the above, plus task_ticket and overdue task_task
+ACT-11	tms_appointment (clash trigger, one BOOKED per delivery), tms_dock, tms_delivery
+ACT-12	task_task UNLOADING_RECEIPT, hr_roster, hr_staff_skill; on close: tms_delivery_line, wms_batch, wms_stock, RECEIPT ledger
+ACT-13	wms_discrepancy
+ACT-14	task_task QUALITY_INSPECTION, wms_batch
+ACT-15	task_task PUTAWAY, task_line, v_bin_load, v_commitment; on close: PUTAWAY ledger
+ACT-16	task_task REPLENISH, task_line, v_pick_bin_status, v_commitment; on close: REPLENISH ledger
+ACT-17	task_task CYCLE_COUNT, wms_count
+ACT-18	wms_adjustment_request; on fulfil: ADJUSTMENT ledger
+ACT-19	wms_disposal_request, target bin in QTN or DMG; on fulfil: QUARANTINE or DISPOSAL ledger
+ACT-20	wms_transfer_request, wms_wh2_stock; on fulfil: TRANSFER_BIN, TRANSFER_OUT or TRANSFER_IN
+ACT-21	task_task PICK, erp_order, v_sku_stock (shortfall warning)
+ACT-22	erp_order.priority, erp_reprioritisation
+ACT-23	task_task PACK_VERIFY, erp_order
+ACT-24	tms_dispatch_slot plus task_task LOADING (one transaction), tms_dock, tms_contact
+ACT-25	tms_handover, erp_order, DISPATCH ledger and wms_stock
+ACT-26	wms_return, task_task RETURN_INSPECTION; on close: RETURN_RESTOCK ledger
+ACT-27	hr_coverage_request, task_task.owner_id plus task_history
+ACT-28	task_ticket, wms_equipment, wms_zone
+ACT-29	task_history, completion writes per Phase 2 section 4 and 6.6 above
+ACT-30	task_outbox (dup_key per date and recipient), figures from the insight queries
+EXT-01	task_outbox EXTERNAL, tms_contact, tms_delivery
+AC-4 / D4	sys_preview (content hash, one PENDING per conversation, result_ref for idempotent approval)
+AC-6	sys_audit only
+AC-7	partial unique indexes: ux_task_open_target, ux_trf_open, ux_adj_open, ux_qdr_open, ux_count_open, ux_dsc_open, ux_ticket_open, ux_apt_one_booked, ux_slot_one_booked, ux_cov_open, task_outbox.dup_key
+AC-8 / UJ-11	transaction rollback plus failure-injection wrapper
+D14 / UJ-28	sys_turn, sys_working_memory, sys_preview
+NFR-13	wms_movement, wms_stock, v_ledger_balance
+11. What Krishna decided in the Phase 2 and Phase 4 discussions
+Option B for D3, with ACT-29 as the default way to "close tasks" so he does not have to wait for physical staff. It does not violate the no-direct-changes policy. He accepted the extra scope of the completion paths.
+EXT-01 (supplier and carrier mailing) kept as an extension outside the 30, mock only, same approval gate, plugged into INS-01.
+D4, D6, D14, D17, D19, D20 confirmed. D10 confirmed (seven roles, skills checked by code). Multi-skilled workers are fine and are generated.
+Document plan: Phase 2 document, then traceability matrix and AI usage log, then Phase 4 documents.
+Phase 4 answers: all defaults accepted, except:
+IDs must not be how the copilot talks in chat. The manager is told things in plain English and the ID appears once as a reference.
+He wanted to decide the SKU list, with medicine-style expiring items for the expiry journey (done), and chose Indian-market names.
+He wanted new roster names, with leave and weekly offs present in the data, and a low-efficiency picker scenario where the copilot warns the manager.
+He asked why SQLite, wanted strong reasons documented (6.1), and wanted optimized queries (stored balance plus ledger plus views).
+K7 (one schema plus seed script) is accepted if it helps the demo and runs like a real warehouse (it does: reset rebuilds a known state).
+UJ-11 explained: a write failure is an event and cannot be seeded, so a test-only failure switch proves it.
+Final direction: do not couple to scenarios. Everything must work from data and rules, as in the real world. All Phase 4 documents were produced without further per-file confirmation.
+12. PHASE 5 BRIEF: Architecture and AI design (the next task)
+
+Roadmap definition: compare feasible stack options and explain why. Design a coordinator, distinct read-only and execution responsibilities, conversation state, typed tool contracts, mock integrations, action previews, approvals, safe persistence, errors and logs. Decide whether the coordinator itself uses a model or deterministic routing, and verify the chosen design satisfies the assignment.
+Outputs: context/component and sequence diagrams, agent responsibilities, interaction and state diagrams, technology decision records, tool/API schemas.
+Gate: he reviews his understanding and approves the architecture. No code yet.
+
+Decisions Phase 5 must make (with reasons and free-tier cost):
+
+Model and provider. Zero budget. Candidates: Gemini free tier plus a backup model for rate limits (NFR-6, UJ-27). Research current free limits by search before recommending. The structured-output and tool-calling quality of the free model must be checked.
+Framework. LangGraph, plain Python with function calling, or another option. Compare on state, tools, human-in-the-loop, and learning curve within a 1 to 2 day deadline. The assignment mandates none.
+Coordinator: model-based routing or deterministic routing with a model fallback. It must handle mixed messages (UJ-15), ambiguity (UJ-05, UJ-06) and out-of-scope or bypass attempts (UJ-26).
+Agent split: Insights (read tools only, IC-5) and Execution (intake, validate, preview, write only after approval). The recommender (REC) sits on the insights side with deterministic checks.
+Tool contracts:
+Typed inputs and outputs per insight and per action, built from the Phase 2 action tables and the Phase 4 schema.
+Every figure comes from code or SQL, never from the model.
+A write tool can only run through the approval service.
+Approval mechanism:
+The preview is stored in sys_preview with a content hash.
+Approve, Reject and Edit are UI events, not model output.
+On approval the code re-validates and runs one transaction, then a read-back.
+Repeated approval returns the first result_ref.
+Conversation state: last 10 turns plus structured working memory (numbered results, current focus, pending preview), stored in the database (D14, UJ-28).
+UI: a simple web UI (NFR-8): chat, preview cards with Approve, Reject and Edit, created-records view, outbox view, audit log view. Choose a stack he already knows (React and FastAPI are familiar from his day job, so evaluate them first).
+Reliability: rate-limit retry with backoff and a backup model, small prompts via structured memory, a friendly message when no model is reachable while calculations and stored data stay usable. Secrets live only in environment variables (.env.example only in the repo, NFR-5).
+Observability: correlation IDs across agent calls, tool calls, approvals and results, viewable in the app (AC-9, NFR-7).
+Learning links: for each AI technique chosen (tool calling, structured output, state/memory, human-in-the-loop, routing or supervisor), supply a one-shot video and a mini-project video tutorial, verified by search. Phase 3 was skipped, so he learns each technique as it is built. The roadmap lists starter resources, but they are unverified and may be out of date.
+
+Constraints to respect:
+
+Everything computed by code. The model explains and recommends only.
+All 30 activities plus EXT-01 must be reachable through the design.
+The copilot speaks plain English and shows the reference ID once.
+Standard SQL on SQLite, ported to PostgreSQL if ever needed.
+The 1 to 2 day deadline means the architecture must be buildable fast. Prefer the simplest design that satisfies the assignment, and flag anything that would not fit.
+13. Known limitations (carry into the final README and demo)
+There is no real warehouse. Stock changes when the manager closes a task or request through ACT-29, which simulates floor confirmation. Nothing detects physical reality.
+A completed movement cannot be undone. It is corrected with a new adjustment request.
+A disposal request moves units to the damaged and disposal zone. Units are not written off.
+WH-02 is tracked per SKU only. The copilot cannot act on WH-02 beyond the transfer request, and perishable stock cannot be transferred from WH-02 into WH-01.
+EXT-01 messages are mock, with no replies simulated, and sit outside the 30 activities.
+One manager, no login, fictional data.
+No cold-storage zone, although the dairy SKUs are long-life.
+SQLite allows one writer at a time. There is no migration framework (schema file plus seed script).
+Views assume the IST business date is written to sys_clock at the start of each request.
+14. Starter message for the Phase 5 chat
+
+"I'm starting Phase 5 (architecture and AI design) of the Warehouse Manager Copilot. Attached: the assignment PDF, the roadmap, the Phase 2 Requirements v1.0, and the Phase 4 Handoff Document (data model, seed spec, master data, decisions, Phase 5 brief). Phase 4 overrides Phase 2 where they conflict (see its section 5). Please follow my working rules in section 1. Start by researching the current free model tiers and recommend the model, framework and coordinator options with reasons. Do not write code, and confirm with me before each major decision."
