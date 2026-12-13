@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Callable
 
 from app.clock import Clock
 from app.db import next_id
 from app.domain import (
+    IST,
     apply_stock_move,
     bin_free_room,
     eligible_stock_rows,
@@ -149,7 +150,15 @@ def _supervisor_id(conn: sqlite3.Connection, clock: Clock, at_utc: datetime | No
 def _default_due(clock: Clock, raw_due: str | None) -> str:
     if raw_due:
         return parse_iso(raw_due).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return (clock.now() + timedelta(hours=2)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_ist = clock.now().astimezone(IST)
+    op_end = datetime.combine(now_ist.date(), time(21, 59), tzinfo=IST)
+    if now_ist.time() < time(6, 0):
+        due_ist = datetime.combine(now_ist.date(), time(8, 0), tzinfo=IST)
+    elif now_ist <= op_end:
+        due_ist = min(now_ist + timedelta(hours=2), op_end)
+    else:
+        due_ist = datetime.combine(now_ist.date() + timedelta(days=1), time(8, 0), tzinfo=IST)
+    return due_ist.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _resolve_staff_for_action(
@@ -181,6 +190,12 @@ def _resolve_sku(conn: sqlite3.Connection, sku_query: str | None) -> sqlite3.Row
 def read_back_entity(conn: sqlite3.Connection, ref: str | None) -> dict[str, Any] | None:
     if not ref:
         return None
+    if "," in ref:
+        refs = [r.strip() for r in ref.split(",") if r.strip()]
+        items = [read_back_entity(conn, r) for r in refs]
+        if not items or any(it is None for it in items):
+            return None
+        return {"refs": refs, "items": items, "count": len(items)}
     prefix = ref.split("-")[0]
     table_map = {
         "TSK": ("task_task", "task_id"),
@@ -557,9 +572,9 @@ def _exec_act15(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -
 
 # --- ACT-16 Reserve-to-Pick Replenishment -----------------------------------
 
-def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
-    sku_row = _resolve_sku(conn, p.get("sku_id")) if p.get("sku_id") else None
-    pick_bin_id = p.get("pick_bin_id")
+def _plan_single_replenish(conn: sqlite3.Connection, item: dict[str, Any]) -> dict[str, Any]:
+    sku_row = _resolve_sku(conn, item.get("sku_id")) if item.get("sku_id") else None
+    pick_bin_id = item.get("pick_bin_id")
     if pick_bin_id and not sku_row:
         b = conn.execute("SELECT home_sku_id FROM wms_bin WHERE bin_id=?", (pick_bin_id,)).fetchone()
         if b and b["home_sku_id"]:
@@ -567,7 +582,7 @@ def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     if not sku_row and not pick_bin_id:
         return _needs(["sku_id", "pick_bin_id"], "Please specify which SKU or picking bin to replenish.")
     if not sku_row:
-        return _invalid(f"Could not determine SKU for pick bin '{pick_bin_id}'.")
+        return _invalid(f"Could not determine product for pick bin '{pick_bin_id}'.")
 
     pb = conn.execute(
         "SELECT b.bin_id, b.capacity_units, b.home_sku_id, z.zone_type FROM wms_bin b JOIN wms_zone z ON z.zone_code=b.zone_code "
@@ -575,7 +590,7 @@ def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         (pick_bin_id or sku_row["sku_id"],),
     ).fetchone()
     if not pb or pb["zone_type"] != "PICK" or pb["home_sku_id"] != sku_row["sku_id"]:
-        return _invalid(f"Pick bin invalid or does not belong to {sku_row['sku_id']}.")
+        return _invalid(f"Pick bin invalid or does not belong to {sku_row['name']} ({sku_row['sku_id']}).")
     pick_bin_id = pb["bin_id"]
 
     dup = conn.execute(
@@ -583,31 +598,28 @@ def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         (pick_bin_id,),
     ).fetchone()
     if dup:
-        return _conflict(f"Pick bin {pick_bin_id} already has open replenishment task {dup['task_id']}.", existing_ref=dup["task_id"])
+        return _conflict(
+            f"{sku_row['name']} ({pick_bin_id}) already has open replenishment task {dup['task_id']}.",
+            existing_ref=dup["task_id"],
+        )
 
     rsv_rows = eligible_stock_rows(conn, sku_row["sku_id"], zone_types=("RESERVE",))
-    if p.get("source_bin_id"):
-        rsv_rows = [r for r in rsv_rows if r["bin_id"] == p["source_bin_id"]]
+    if item.get("source_bin_id"):
+        rsv_rows = [r for r in rsv_rows if r["bin_id"] == item["source_bin_id"]]
     if not rsv_rows:
-        return _invalid(f"No free usable reserve stock available for {sku_row['sku_id']}.")
+        return _invalid(f"No free usable reserve stock available for {sku_row['name']} ({sku_row['sku_id']}).")
 
     room = bin_free_room(conn, pick_bin_id)
     if room <= 0:
-        return _invalid(f"Pick bin {pick_bin_id} has no free room.")
+        return _invalid(f"Pick bin {pick_bin_id} for {sku_row['name']} has no free room.")
     max_rsv = sum(r["free_qty"] for r in rsv_rows)
-    qty = int(p["qty"]) if p.get("qty") is not None else min(room, max_rsv)
+    qty = int(item["qty"]) if item.get("qty") is not None else min(room, max_rsv)
     if qty <= 0:
-        return _invalid("Replenishment quantity must be positive.")
+        return _invalid(f"Replenishment quantity for {sku_row['name']} must be positive.")
     if qty > max_rsv:
-        return _invalid(f"Requested {qty} exceeds usable free reserve stock ({max_rsv}).")
+        return _invalid(f"Requested {qty} for {sku_row['name']} exceeds usable free reserve stock ({max_rsv}).")
     if qty > room:
-        return _invalid(f"Requested {qty} exceeds free pick-bin capacity ({room}).")
-
-    due_at = _default_due(clock, p.get("due_at"))
-    warnings: list[str] = []
-    staff, err = _resolve_staff_for_action(conn, clock, p.get("operator"), "FORKLIFT", due_at, warnings)
-    if err:
-        return err
+        return _invalid(f"Requested {qty} for {sku_row['name']} exceeds free pick-bin capacity ({room}).")
 
     lines = []
     rem = qty
@@ -618,21 +630,129 @@ def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         if rem == 0:
             break
 
-    payload = {"sku_id": sku_row["sku_id"], "pick_bin_id": pick_bin_id, "source_bin_id": lines[0]["from_loc"], "qty": qty, "operator": staff["staff_id"], "due_at": due_at}
+    return {
+        "status": "ok",
+        "sku_id": sku_row["sku_id"],
+        "sku_name": sku_row["name"],
+        "pick_bin_id": pick_bin_id,
+        "source_bin_id": lines[0]["from_loc"],
+        "qty": qty,
+        "lines": lines,
+    }
+
+
+def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
+    raw_items = p.get("items")
+    if not raw_items:
+        plan = _plan_single_replenish(conn, p)
+        if plan["status"] != "ok":
+            return plan
+        due_at = _default_due(clock, p.get("due_at"))
+        warnings: list[str] = []
+        staff, err = _resolve_staff_for_action(conn, clock, p.get("operator"), "FORKLIFT", due_at, warnings)
+        if err:
+            return err
+        payload = {
+            "sku_id": plan["sku_id"],
+            "pick_bin_id": plan["pick_bin_id"],
+            "source_bin_id": plan["source_bin_id"],
+            "qty": plan["qty"],
+            "operator": staff["staff_id"],
+            "due_at": due_at,
+        }
+        return _ready(
+            payload, {**payload, "lines": plan["lines"]},
+            f"Replenish {plan['qty']} units of {plan['sku_name']} ({plan['source_bin_id']} -> {plan['pick_bin_id']}), assigned to {staff['full_name']}.",
+            ["Create REPLENISH task + task_lines (stock moves on ACT-29 CLOSE)", f"Notify {staff['full_name']}"],
+            warnings,
+        )
+
+    norm_items = [it if isinstance(it, dict) else {"sku_id": str(it)} for it in raw_items]
+    valid_plans: list[dict[str, Any]] = []
+    blocked: list[dict[str, Any]] = []
+    seen_bins: set[str] = set()
+    for it in norm_items:
+        res = _plan_single_replenish(conn, it)
+        if res["status"] == "ok":
+            if res["pick_bin_id"] in seen_bins:
+                continue
+            seen_bins.add(res["pick_bin_id"])
+            valid_plans.append(res)
+        else:
+            blocked.append(res)
+
+    if blocked and p.get("strict_batch"):
+        reasons = "; ".join(b["reason"] for b in blocked)
+        out = _conflict(reasons) if all(b["status"] == "conflict" for b in blocked) else _invalid(reasons)
+        if valid_plans:
+            out["fresh_params"] = {
+                "items": [{"sku_id": it["sku_id"], "pick_bin_id": it["pick_bin_id"], "source_bin_id": it["source_bin_id"], "qty": it["qty"]} for it in valid_plans],
+                "operator": p.get("operator"),
+                "due_at": p.get("due_at"),
+                "strict_batch": True,
+            }
+        return out
+
+    if not valid_plans:
+        reasons = "; ".join(b["reason"] for b in blocked) or "No valid replenishment items."
+        if blocked and all(b["status"] == "conflict" for b in blocked):
+            return _conflict(reasons, existing_ref=blocked[0].get("existing_ref"))
+        return _invalid(reasons)
+
+    due_at = _default_due(clock, p.get("due_at"))
+    warnings = [f"Skipped: {b['reason']}" for b in blocked]
+    staff, err = _resolve_staff_for_action(conn, clock, p.get("operator"), "FORKLIFT", due_at, warnings)
+    if err:
+        return err
+
+    payload_items = [{"sku_id": it["sku_id"], "pick_bin_id": it["pick_bin_id"], "source_bin_id": it["source_bin_id"], "qty": it["qty"]} for it in valid_plans]
+    payload = {"items": payload_items, "operator": staff["staff_id"], "due_at": due_at, "strict_batch": True}
+    item_summary = ", ".join(f"{it['sku_name']} ({it['qty']} units)" for it in valid_plans)
     return _ready(
-        payload, {**payload, "lines": lines},
-        f"Replenish {qty} x {sku_row['name']} ({sku_row['sku_id']}) from {lines[0]['from_loc']} to {pick_bin_id}, assigned to {staff['full_name']} ({staff['staff_id']}).",
-        ["Create REPLENISH task + task_lines (stock moves on ACT-29 CLOSE)", f"Notify {staff['full_name']}"],
+        payload,
+        {**payload, "plan_items": valid_plans},
+        f"Replenish {len(valid_plans)} product(s) assigned to {staff['full_name']}: {item_summary}.",
+        [f"Create {len(valid_plans)} REPLENISH task(s) + task_lines (stock moves on ACT-29 CLOSE)", f"Send 1 grouped assignment notice to {staff['full_name']}"],
         warnings,
     )
 
 
 def _exec_act16(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -> tuple[str, dict]:
-    tsk = _create_task(
-        conn, clock, corr_id, "REPLENISH", f"Replenish {v['pick_bin_id']} ({v['qty']} x {v['sku_id']})",
-        v["operator"], v["due_at"], v["qty"], v["pick_bin_id"], v["pick_bin_id"], lines=v["lines"],
+    if "plan_items" not in v:
+        tsk = _create_task(
+            conn, clock, corr_id, "REPLENISH", f"Replenish {v['pick_bin_id']} ({v['qty']} x {v['sku_id']})",
+            v["operator"], v["due_at"], v["qty"], v["pick_bin_id"], v["pick_bin_id"], lines=v["lines"],
+        )
+        return tsk, {"pick_bin_id": v["pick_bin_id"], "qty": v["qty"], "owner_id": v["operator"]}
+
+    plans = v["plan_items"]
+    tsk_ids: list[str] = []
+    for it in plans:
+        tid = _create_task(
+            conn, clock, corr_id, "REPLENISH", f"Replenish {it['pick_bin_id']} ({it['qty']} x {it['sku_id']})",
+            v["operator"], v["due_at"], it["qty"], it["pick_bin_id"], it["pick_bin_id"],
+            lines=it["lines"], notify_assignee=False,
+        )
+        tsk_ids.append(tid)
+
+    if len(tsk_ids) == 1:
+        it = plans[0]
+        _notify(
+            conn, clock, corr_id, "ASSIGNEE_NOTICE", v["operator"],
+            f"Assigned REPLENISH: Replenish {it['pick_bin_id']} ({it['qty']} x {it['sku_id']})",
+            f"Task {tsk_ids[0]} (REPLENISH) assigned to you for {it['pick_bin_id']}, due {v['due_at']}.",
+            linked_ref=tsk_ids[0], purpose="ASSIGNED",
+        )
+        return tsk_ids[0], {"pick_bin_id": it["pick_bin_id"], "qty": it["qty"], "owner_id": v["operator"]}
+
+    details = ", ".join(f"{it['sku_name']} {it['qty']}u ({tid})" for tid, it in zip(tsk_ids, plans))
+    _notify(
+        conn, clock, corr_id, "ASSIGNEE_NOTICE", v["operator"],
+        f"Assigned {len(tsk_ids)} REPLENISH tasks",
+        f"Assigned {len(tsk_ids)} replenishment tasks to you: {details}, due {v['due_at']}.",
+        linked_ref=tsk_ids[0], purpose="ASSIGNED",
     )
-    return tsk, {"pick_bin_id": v["pick_bin_id"], "qty": v["qty"], "owner_id": v["operator"]}
+    return ",".join(tsk_ids), {"task_ids": tsk_ids, "count": len(tsk_ids), "owner_id": v["operator"]}
 
 
 # --- ACT-17 Cycle Count Task --------------------------------------------------

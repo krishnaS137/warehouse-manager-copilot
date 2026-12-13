@@ -1,6 +1,7 @@
 """Tests for ACT-11..ACT-30, EXT-01, ACT-29 completions, preview lock, stale refusal, edit, reject, and UJ-11 rollback."""
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
+from app.clock import Clock
 from app.previews import decide_preview, get_pending_preview, prepare_preview
 from app.seed import seed_database, verify_seed
 
@@ -90,6 +91,66 @@ def test_inbound_chain_and_discrepancy_and_qc_fail(conn, clock):
     assert verify_seed(conn, profile="demo")["T-RECON"]
 
 
+def test_default_due_evening_clamping_and_batch_replenishment_ac12(conn, clock):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+    # 15:52 UTC = 21:22 IST: previously +2h yielded 23:22 IST (outside_hours)
+    evening_clock = Clock(fixed=datetime(2026, 12, 12, 15, 52, tzinfo=timezone.utc), tz="Asia/Kolkata")
+
+    # Check strict_batch stale refusal if an open task appears before approval
+    prep2 = prepare_preview(
+        conn,
+        evening_clock,
+        "conv-batch-stale",
+        "corr-b2",
+        "ACT-16",
+        {"operator": "Ravi Chauhan", "items": [{"sku_id": "SKU-1012", "qty": 10}, {"sku_id": "SKU-1008", "qty": 10}]},
+    )
+    assert prep2["status"] == "ready", prep2
+    conn.execute(
+        "INSERT INTO task_task VALUES ('TSK-999999','REPLENISH','Block','EMP-09','NORMAL','2026-12-12T16:20:00Z','OPEN',10,'PCK-A-12','PCK-A-12',NULL,'MANAGER','2026-12-12T15:52:00Z',NULL)"
+    )
+    stale = decide_preview(conn, evening_clock, prep2["preview"]["preview_id"], "approve", prep2["preview"]["content_hash"], "corr-b2")
+    assert stale["status"] == "stale"
+    assert stale["fresh_preview"] is not None
+    assert len(stale["fresh_preview"]["payload"]["items"]) == 1
+    decide_preview(conn, evening_clock, stale["fresh_preview"]["preview_id"], "reject", stale["fresh_preview"]["content_hash"], "corr-b2")
+    conn.execute("DELETE FROM task_task WHERE task_id='TSK-999999'")
+
+    # 4 free low pick SKUs + SKU-1022 (already has open TSK-000010) in ONE batch preview (AC-12)
+    prep = prepare_preview(
+        conn,
+        evening_clock,
+        "conv-batch",
+        "corr-b1",
+        "ACT-16",
+        {
+            "operator": "Ravi Chauhan",
+            "items": [
+                {"sku_id": "SKU-1012"},
+                {"sku_id": "SKU-1008"},
+                {"sku_id": "SKU-1015"},
+                {"sku_id": "SKU-1016"},
+                {"sku_id": "SKU-1022"},
+            ],
+        },
+    )
+    assert prep["status"] == "ready", prep
+    prv = prep["preview"]
+    assert len(prv["payload"]["items"]) == 4
+    assert prv["payload"]["due_at"] == "2026-12-12T16:29:00Z"  # 21:59 IST inside EVENING shift
+    assert any("TSK-000010" in w for w in prv["warnings"])
+
+    res = decide_preview(conn, evening_clock, prv["preview_id"], "approve", prv["content_hash"], "corr-b1")
+    assert res["status"] == "committed", res
+    created_refs = res["result_ref"].split(",")
+    assert len(created_refs) == 4
+    assert res["record"]["count"] == 4
+    # D17: one grouped assignee notice instead of 4 separate messages
+    notices = conn.execute("SELECT * FROM task_outbox WHERE correlation_id='corr-b1' AND msg_kind='ASSIGNEE_NOTICE'").fetchall()
+    assert len(notices) == 1
+    assert "4 REPLENISH tasks" in notices[0]["subject"]
+
+
 def test_outbound_partial_pick_pack_load_handover(conn, clock):
     seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
     ord_id = conn.execute("SELECT order_id FROM erp_order WHERE status='OPEN' AND cutoff_at IS NOT NULL ORDER BY cutoff_at DESC LIMIT 1").fetchone()[0]
@@ -118,6 +179,66 @@ def test_outbound_partial_pick_pack_load_handover(conn, clock):
     _approve(conn, clock, "out", "ACT-25", {"order_id": ord_id, "carrier_id": "CAR-01", "reference_no": "LR-99901"})
     assert conn.execute("SELECT status FROM erp_order WHERE order_id=?", (ord_id,)).fetchone()[0] == "DISPATCHED"
     assert verify_seed(conn, profile="demo")["T-RECON"]
+
+
+def test_default_due_evening_clamping_and_batch_replenishment_ac12(conn, clock):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+    # 15:52 UTC = 21:22 IST: previously +2h yielded 23:22 IST (outside_hours)
+    evening_clock = Clock(fixed=datetime(2026, 12, 12, 15, 52, tzinfo=timezone.utc), tz="Asia/Kolkata")
+
+    # Check strict_batch stale refusal if an open task appears before approval
+    prep2 = prepare_preview(
+        conn,
+        evening_clock,
+        "conv-batch-stale",
+        "corr-b2",
+        "ACT-16",
+        {"operator": "Ravi Chauhan", "items": [{"sku_id": "SKU-1012", "qty": 10}, {"sku_id": "SKU-1008", "qty": 10}]},
+    )
+    assert prep2["status"] == "ready", prep2
+    conn.execute(
+        "INSERT INTO task_task VALUES ('TSK-999999','REPLENISH','Block','EMP-09','NORMAL','2026-12-12T16:20:00Z','OPEN',10,'PCK-A-12','PCK-A-12',NULL,'MANAGER','2026-12-12T15:52:00Z',NULL)"
+    )
+    stale = decide_preview(conn, evening_clock, prep2["preview"]["preview_id"], "approve", prep2["preview"]["content_hash"], "corr-b2")
+    assert stale["status"] == "stale"
+    assert stale["fresh_preview"] is not None
+    assert len(stale["fresh_preview"]["payload"]["items"]) == 1
+    decide_preview(conn, evening_clock, stale["fresh_preview"]["preview_id"], "reject", stale["fresh_preview"]["content_hash"], "corr-b2")
+    conn.execute("DELETE FROM task_task WHERE task_id='TSK-999999'")
+
+    # 4 free low pick SKUs + SKU-1022 (already has open TSK-000010) in ONE batch preview (AC-12)
+    prep = prepare_preview(
+        conn,
+        evening_clock,
+        "conv-batch",
+        "corr-b1",
+        "ACT-16",
+        {
+            "operator": "Ravi Chauhan",
+            "items": [
+                {"sku_id": "SKU-1012"},
+                {"sku_id": "SKU-1008"},
+                {"sku_id": "SKU-1015"},
+                {"sku_id": "SKU-1016"},
+                {"sku_id": "SKU-1022"},
+            ],
+        },
+    )
+    assert prep["status"] == "ready", prep
+    prv = prep["preview"]
+    assert len(prv["payload"]["items"]) == 4
+    assert prv["payload"]["due_at"] == "2026-12-12T16:29:00Z"  # 21:59 IST inside EVENING shift
+    assert any("TSK-000010" in w for w in prv["warnings"])
+
+    res = decide_preview(conn, evening_clock, prv["preview_id"], "approve", prv["content_hash"], "corr-b1")
+    assert res["status"] == "committed", res
+    created_refs = res["result_ref"].split(",")
+    assert len(created_refs) == 4
+    assert res["record"]["count"] == 4
+    # D17: one grouped assignee notice instead of 4 separate messages
+    notices = conn.execute("SELECT * FROM task_outbox WHERE correlation_id='corr-b1' AND msg_kind='ASSIGNEE_NOTICE'").fetchall()
+    assert len(notices) == 1
+    assert "4 REPLENISH tasks" in notices[0]["subject"]
 
 
 def test_counts_adjust_quarantine_transfer_returns_tickets_summary_ext01(conn, clock):
@@ -164,3 +285,63 @@ def test_counts_adjust_quarantine_transfer_returns_tickets_summary_ext01(conn, c
     assert prepare_preview(conn, clock, "misc", "corr", "EXT-01", {"target_id": dlv_no_email, "purpose": "LATE_DELIVERY_FOLLOWUP"})["status"] == "invalid"
 
     assert verify_seed(conn, profile="demo")["T-RECON"]
+
+
+def test_default_due_evening_clamping_and_batch_replenishment_ac12(conn, clock):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+    # 15:52 UTC = 21:22 IST: previously +2h yielded 23:22 IST (outside_hours)
+    evening_clock = Clock(fixed=datetime(2026, 12, 12, 15, 52, tzinfo=timezone.utc), tz="Asia/Kolkata")
+
+    # Check strict_batch stale refusal if an open task appears before approval
+    prep2 = prepare_preview(
+        conn,
+        evening_clock,
+        "conv-batch-stale",
+        "corr-b2",
+        "ACT-16",
+        {"operator": "Ravi Chauhan", "items": [{"sku_id": "SKU-1012", "qty": 10}, {"sku_id": "SKU-1008", "qty": 10}]},
+    )
+    assert prep2["status"] == "ready", prep2
+    conn.execute(
+        "INSERT INTO task_task VALUES ('TSK-999999','REPLENISH','Block','EMP-09','NORMAL','2026-12-12T16:20:00Z','OPEN',10,'PCK-A-12','PCK-A-12',NULL,'MANAGER','2026-12-12T15:52:00Z',NULL)"
+    )
+    stale = decide_preview(conn, evening_clock, prep2["preview"]["preview_id"], "approve", prep2["preview"]["content_hash"], "corr-b2")
+    assert stale["status"] == "stale"
+    assert stale["fresh_preview"] is not None
+    assert len(stale["fresh_preview"]["payload"]["items"]) == 1
+    decide_preview(conn, evening_clock, stale["fresh_preview"]["preview_id"], "reject", stale["fresh_preview"]["content_hash"], "corr-b2")
+    conn.execute("DELETE FROM task_task WHERE task_id='TSK-999999'")
+
+    # 4 free low pick SKUs + SKU-1022 (already has open TSK-000010) in ONE batch preview (AC-12)
+    prep = prepare_preview(
+        conn,
+        evening_clock,
+        "conv-batch",
+        "corr-b1",
+        "ACT-16",
+        {
+            "operator": "Ravi Chauhan",
+            "items": [
+                {"sku_id": "SKU-1012"},
+                {"sku_id": "SKU-1008"},
+                {"sku_id": "SKU-1015"},
+                {"sku_id": "SKU-1016"},
+                {"sku_id": "SKU-1022"},
+            ],
+        },
+    )
+    assert prep["status"] == "ready", prep
+    prv = prep["preview"]
+    assert len(prv["payload"]["items"]) == 4
+    assert prv["payload"]["due_at"] == "2026-12-12T16:29:00Z"  # 21:59 IST inside EVENING shift
+    assert any("TSK-000010" in w for w in prv["warnings"])
+
+    res = decide_preview(conn, evening_clock, prv["preview_id"], "approve", prv["content_hash"], "corr-b1")
+    assert res["status"] == "committed", res
+    created_refs = res["result_ref"].split(",")
+    assert len(created_refs) == 4
+    assert res["record"]["count"] == 4
+    # D17: one grouped assignee notice instead of 4 separate messages
+    notices = conn.execute("SELECT * FROM task_outbox WHERE correlation_id='corr-b1' AND msg_kind='ASSIGNEE_NOTICE'").fetchall()
+    assert len(notices) == 1
+    assert "4 REPLENISH tasks" in notices[0]["subject"]

@@ -23,6 +23,19 @@ def ensure_conversation(conn: sqlite3.Connection, clock: Clock, conversation_id:
     )
 
 
+def append_turn(conn: sqlite3.Connection, clock: Clock, conversation_id: str, role: str, text: str) -> None:
+    with transaction(conn):
+        ensure_conversation(conn, clock, conversation_id)
+        next_no = conn.execute(
+            "SELECT COALESCE(MAX(turn_no),0)+1 FROM sys_turn WHERE conversation_id=?",
+            (conversation_id,),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO sys_turn VALUES (?,?,?,?,?)",
+            (conversation_id, next_no, role, text, clock.now_iso()),
+        )
+
+
 def _row_to_preview(row: sqlite3.Row) -> dict[str, Any]:
     data = json.loads(row["payload_json"])
     return {

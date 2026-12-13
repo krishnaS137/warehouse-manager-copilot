@@ -260,9 +260,12 @@ export default function App() {
         setPreview(null);
         setEditMode(false);
         showNotice("success", `Action committed safely — Reference ID: ${res.result_ref}`);
+        await loadConversation(convId);
+        await refreshConversations();
         refreshPulse();
       } else if (res.status === "stale") {
-        setPreview(res.fresh_preview || null);
+        await loadConversation(convId);
+        if (res.fresh_preview) setPreview(res.fresh_preview);
         showNotice("warn", `Refused because warehouse state changed: ${res.reason}`);
       } else {
         showNotice("error", res.reason || `Outcome: ${res.status}`);
@@ -285,6 +288,8 @@ export default function App() {
       setPreview(null);
       setEditMode(false);
       showNotice("info", "Proposal rejected. Zero business records were modified.");
+      await loadConversation(convId);
+      await refreshConversations();
     } catch (e) {
       showNotice("error", e.message);
     } finally {

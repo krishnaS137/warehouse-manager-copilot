@@ -148,3 +148,50 @@ def test_provider_fallback_and_total_outage_uj27(conn, clock, tmp_path):
     gw_down = ModelGateway(_test_settings(tmp_path), [ProviderSpec("gemini", "g", ScriptedModel(fail, fail))])
     res_down = run_chat_turn(conn, clock, _test_settings(tmp_path), gw_down, "conv-down", "What should I address first?")
     assert res_down["status"] == "model_unavailable"
+
+
+def test_per_turn_insights_summary_reset_on_execution_followup(conn, clock, tmp_path):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+
+    def struct_router(msgs):
+        txt = msgs[-1].content
+        if "Current manager message: Assign" in txt:
+            return CoordinatorDecision(route="execution", goal="Assign batch replenishment")
+        return CoordinatorDecision(route="insights", goal="Check low stock")
+
+    def tool_agent(msgs):
+        sys_txt = msgs[0].content
+        tool_msgs = [m for m in msgs if m.type == "tool"]
+        if "Insights Specialist" in sys_txt:
+            if not tool_msgs:
+                return AIMessage(content="", tool_calls=[{"name": "tool_inventory_and_bins", "args": {"low_only": True}, "id": "ti1", "type": "tool_call"}])
+            return AIMessage(content="UNIQUE_INSIGHT_MARKER_XYZ: 5 low pick bins found.")
+        if not tool_msgs:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "prepare_warehouse_task",
+                        "args": {
+                            "action_code": "ACT-16",
+                            "operator": "Ravi Chauhan",
+                            "items": [{"sku_id": "SKU-1012"}, {"sku_id": "SKU-1008"}],
+                        },
+                        "id": "te1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="Prepared ONE replenishment preview for 2 products assigned to Ravi Chauhan.")
+
+    settings = _test_settings(tmp_path)
+    gw = ModelGateway(settings, [ProviderSpec("mock", "m1", ScriptedModel(struct_router, tool_agent))])
+
+    r1 = run_chat_turn(conn, clock, settings, gw, "conv-reset", "Which products need replenishment?")
+    assert r1["status"] == "ok" and "UNIQUE_INSIGHT_MARKER_XYZ" in r1["reply"]
+
+    r2 = run_chat_turn(conn, clock, settings, gw, "conv-reset", "Assign replenishment for those products to Ravi Chauhan")
+    assert r2["status"] == "waiting_approval"
+    assert r2["preview"]["action_code"] == "ACT-16"
+    assert len(r2["preview"]["payload"]["items"]) == 2
+    assert "UNIQUE_INSIGHT_MARKER_XYZ" not in r2["reply"]

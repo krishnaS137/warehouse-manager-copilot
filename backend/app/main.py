@@ -30,7 +30,7 @@ from app.insights import (
     ins_10_operational_priorities,
     lookup_records,
 )
-from app.previews import decide_preview, ensure_conversation, get_pending_preview
+from app.previews import append_turn, decide_preview, ensure_conversation, get_pending_preview, get_preview
 
 INSIGHT_FUNCS = {
     "INS-01": ins_01_inbound_status,
@@ -163,9 +163,16 @@ def create_app(
         corr_id = f"corr-{uuid.uuid4().hex[:12]}"
         conn = _conn()
         try:
+            prv = get_preview(conn, preview_id)
             res = decide_preview(conn, clk, preview_id, "approve", body.expected_content_hash, corr_id)
             if res["status"] == "invalid":
                 raise HTTPException(status_code=400, detail=res)
+            if prv:
+                if res["status"] == "committed" and not res.get("replayed"):
+                    append_turn(conn, clk, prv["conversation_id"], "COPILOT", f"Approved and committed: {prv['summary']} (Ref: {res['result_ref']}).")
+                elif res["status"] == "stale":
+                    suffix = " An updated preview is ready for review." if res.get("fresh_preview") else ""
+                    append_turn(conn, clk, prv["conversation_id"], "COPILOT", f"Could not apply the change because warehouse state changed: {res['reason']}{suffix}")
             return {**res, "correlation_id": corr_id}
         finally:
             conn.close()
@@ -176,9 +183,12 @@ def create_app(
         corr_id = f"corr-{uuid.uuid4().hex[:12]}"
         conn = _conn()
         try:
+            prv = get_preview(conn, preview_id)
             res = decide_preview(conn, clk, preview_id, "reject", body.expected_content_hash, corr_id, reason=body.reason)
             if res["status"] == "invalid":
                 raise HTTPException(status_code=400, detail=res)
+            if prv and res["status"] == "rejected":
+                append_turn(conn, clk, prv["conversation_id"], "COPILOT", f"Preview rejected ({prv['action_code']}). No warehouse records were changed.")
             return {**res, "correlation_id": corr_id}
         finally:
             conn.close()

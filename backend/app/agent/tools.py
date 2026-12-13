@@ -219,14 +219,15 @@ def build_toolsets(
         operator: Optional[str] = None,
         due_at: Optional[str] = None,
         reason: Optional[str] = None,
+        items: Optional[list[dict]] = None,
     ) -> str:
-        """Prepare preview for warehouse task: ACT-12 (unload), ACT-14 (QC), ACT-15 (putaway), ACT-16 (replenish), ACT-17 (cycle count), ACT-21 (pick), ACT-23 (pack), ACT-26 (return inspect)."""
+        """Prepare preview for warehouse task: ACT-12 (unload), ACT-14 (QC), ACT-15 (putaway), ACT-16 (replenish; pass items=[{sku_id, qty}, ...] to batch multiple products into ONE preview), ACT-17 (cycle count), ACT-21 (pick), ACT-23 (pack), ACT-26 (return inspect)."""
         code = action_code.strip().upper()
         params_map = {
             "ACT-12": {"delivery_id": delivery_id, "operator": operator, "due_at": due_at},
             "ACT-14": {"batch_id": batch_id, "operator": operator, "due_at": due_at, "reason": reason},
             "ACT-15": {"sku_id": sku_id, "qty": qty, "destination_bin_id": destination_bin_id, "operator": operator, "due_at": due_at},
-            "ACT-16": {"sku_id": sku_id, "pick_bin_id": pick_bin_id, "source_bin_id": source_bin_id, "qty": qty, "operator": operator, "due_at": due_at},
+            "ACT-16": {"sku_id": sku_id, "pick_bin_id": pick_bin_id, "source_bin_id": source_bin_id, "qty": qty, "items": items, "operator": operator, "due_at": due_at},
             "ACT-17": {"target_kind": target_kind, "target_id": target_id, "operator": operator, "due_at": due_at},
             "ACT-21": {"order_id": order_id, "operator": operator, "due_at": due_at},
             "ACT-23": {"order_id": order_id, "operator": operator, "due_at": due_at},
