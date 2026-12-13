@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 import pytest
 
 from app.clock import Clock
-from app.db import apply_clock, audit, next_id, transaction
+from app.config import load_settings
+from app.db import apply_clock, audit, maybe_fail, next_id, reset_db, transaction
 
 
 def fixture_rows(conn):
@@ -112,3 +113,78 @@ def test_dock_rules_clash_direction_and_no_revive(conn):
     conn.execute("UPDATE tms_appointment SET status='CANCELLED' WHERE apt_id='APT-1'")
     with pytest.raises(sqlite3.IntegrityError, match="reopened"):
         conn.execute("UPDATE tms_appointment SET status='BOOKED' WHERE apt_id='APT-1'")
+
+
+def test_zero_to_positive_stock_update_cannot_bypass_sku_bin_rules(conn):
+    fixture_rows(conn)
+    # LOT-2 sits at qty=0 while RSV-A-01 is empty, then LOT-1 occupies RSV-A-01.
+    conn.execute("INSERT INTO wms_stock VALUES ('LOT-2','RSV-A-01',0)")
+    conn.execute("INSERT INTO wms_stock VALUES ('LOT-1','RSV-A-01',10)")
+    with pytest.raises(sqlite3.IntegrityError, match="different SKU"):
+        conn.execute("UPDATE wms_stock SET qty=5 WHERE batch_id='LOT-2' AND bin_id='RSV-A-01'")
+
+
+def test_qc_fail_and_perishable_unknown_expiry_are_held_not_usable(conn):
+    fixture_rows(conn)
+    conn.execute("INSERT INTO wms_batch(batch_id,sku_id,received_date,expiry_date) VALUES ('LOT-4','SKU-3','2026-12-01',NULL)")
+    conn.execute("INSERT INTO wms_stock VALUES ('LOT-4','PCK-A-02',15)")
+    row = conn.execute("SELECT stock_status FROM v_stock_detail WHERE batch_id='LOT-4'").fetchone()
+    assert row[0] == "HOLD"
+    sku3 = conn.execute("SELECT on_hand, usable, on_hold FROM v_sku_stock WHERE sku_id='SKU-3'").fetchone()
+    assert tuple(sku3) == (15, 0, 15)
+
+    conn.executescript("""
+    INSERT INTO hr_staff VALUES ('EMP-01','Test Inspector','MORNING',1,1);
+    INSERT INTO wms_stock VALUES ('LOT-1','PCK-A-01',10);
+    INSERT INTO task_task(task_id,task_type,title,owner_id,due_at,status,work_units,linked_ref,target_key,outcome_json,created_by,created_at,closed_at)
+    VALUES ('TSK-000001','QUALITY_INSPECTION','QC LOT-1','EMP-01','2026-12-12T08:00:00Z','DONE',1,'LOT-1','LOT-1','{"result":"FAIL"}','MANAGER','2026-12-12T07:00:00Z','2026-12-12T08:00:00Z');
+    """)
+    assert conn.execute("SELECT stock_status FROM v_stock_detail WHERE batch_id='LOT-1'").fetchone()[0] == "HOLD"
+    assert conn.execute("SELECT usable, on_hold FROM v_sku_stock WHERE sku_id='SKU-1'").fetchone()[:] == (0, 10)
+
+
+def test_pick_commitment_and_adjustment_line_tables(conn):
+    fixture_rows(conn)
+    conn.executescript("""
+    INSERT INTO hr_staff VALUES ('EMP-01','Picker','MORNING',1,1);
+    INSERT INTO erp_customer VALUES ('CUS-01','Mart');
+    INSERT INTO erp_order(order_id,customer_id,created_at,status) VALUES ('SO-1','CUS-01','2026-12-12T06:00:00Z','PICKING');
+    INSERT INTO erp_order_line VALUES ('SO-1',1,'SKU-1',10);
+    INSERT INTO task_task(task_id,task_type,title,owner_id,due_at,status,work_units,linked_ref,target_key,created_by,created_at)
+    VALUES ('TSK-000001','PICK','Pick SO-1','EMP-01','2026-12-12T10:00:00Z','DONE',10,'SO-1','SO-1','MANAGER','2026-12-12T06:30:00Z');
+    INSERT INTO wms_count VALUES ('CNT-000001','PCK-A-01','SKU-1',10,8,'COMPLETED',NULL,NULL,'2026-12-12T06:00:00Z','2026-12-12T07:00:00Z');
+    INSERT INTO wms_adjustment_request VALUES ('ADJ-000001','CNT-000001','PCK-A-01','SKU-1','LOT-1',-2,'recount','PENDING','2026-12-12T07:30:00Z',NULL);
+    INSERT INTO wms_adjustment_line VALUES ('ADJ-000001',1,'LOT-1',-2);
+    """)
+    with transaction(conn):
+        pkc_id = next_id(conn, "PKC")
+        conn.execute(
+            "INSERT INTO wms_pick_commitment VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (pkc_id, "SO-1", 1, "SKU-1", "LOT-1", "PCK-A-01", 6, "TSK-000001", "ACTIVE", "2026-12-12T07:00:00Z", None),
+        )
+    assert pkc_id == "PKC-000001"
+    assert conn.execute("SELECT COUNT(*) FROM wms_adjustment_line WHERE adj_id='ADJ-000001'").fetchone()[0] == 1
+
+
+def test_maybe_fail_rolls_back_transaction(conn, monkeypatch):
+    monkeypatch.setenv("FAIL_WRITE_AT", "ACT-24:task")
+    with pytest.raises(RuntimeError, match="injected write failure"):
+        with transaction(conn):
+            next_id(conn, "TSK")
+            maybe_fail("ACT-24:task")
+    with transaction(conn):
+        assert next_id(conn, "TSK") == "TSK-000001"
+
+
+def test_reset_db_and_config_defaults(tmp_path):
+    db_file = tmp_path / "fresh.db"
+    c = reset_db(db_file)
+    try:
+        assert c.execute("SELECT COUNT(*) FROM hr_skill").fetchone()[0] == 9
+        assert c.execute("SELECT next_no FROM sys_counter WHERE prefix='PKC'").fetchone()[0] == 1
+    finally:
+        c.close()
+    settings = load_settings()
+    assert settings.gemini_model
+    assert settings.gemini_fallback_model
+    assert settings.groq_model

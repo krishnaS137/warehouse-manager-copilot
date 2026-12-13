@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,9 +10,12 @@ SQL_DIR = Path(__file__).resolve().parent.parent / "sql"
 SQL_FILES = ("schema.sql", "guards.sql", "reference.sql")
 
 
-def connect(path: str) -> sqlite3.Connection:
+def connect(path: str | Path) -> sqlite3.Connection:
     """One connection per request. Autocommit mode: we open transactions ourselves."""
-    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    target = str(path)
+    if target != ":memory:":
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
@@ -23,6 +27,28 @@ def init_db(conn: sqlite3.Connection) -> None:
     for name in SQL_FILES:
         conn.executescript((SQL_DIR / name).read_text(encoding="utf-8"))
     conn.execute("PRAGMA foreign_keys = ON")
+
+
+def reset_db(path: str | Path, clock: Clock | None = None) -> sqlite3.Connection:
+    """Drop an existing SQLite file (and WAL/SHM sidecars), then re-create schema + reference data."""
+    target = str(path)
+    if target != ":memory:":
+        db_file = Path(target)
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(f"{db_file}{suffix}")
+            if p.exists():
+                p.unlink()
+    conn = connect(target)
+    init_db(conn)
+    apply_clock(conn, clock or Clock())
+    return conn
+
+
+def maybe_fail(point: str) -> None:
+    """Test-only pre-commit failure hook controlled by FAIL_WRITE_AT (UJ-11)."""
+    configured = os.environ.get("FAIL_WRITE_AT", "").strip()
+    if configured and configured == point:
+        raise RuntimeError(f"injected write failure at {point}")
 
 
 @contextmanager
