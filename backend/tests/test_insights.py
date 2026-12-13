@@ -124,3 +124,13 @@ def test_staff_resolution_ravi_ambiguity_and_fefo_order(conn, clock):
     exps = [r["expiry_date"] for r in rows]
     assert exps == sorted(exps)
     assert lookup_records(conn, clock, "sku", "SKU-1001")["count"] == 1
+
+    # Fuzzy / cross-key lookup for sku, batch, staff, contact while unknown IDs remain empty
+    ghee_sku = lookup_records(conn, clock, "sku", "cow ghee")
+    assert ghee_sku["status"] == "ok" and ghee_sku["records"][0]["sku_id"] == "SKU-1019"
+    ghee_batches_by_sku = lookup_records(conn, clock, "batch", "SKU-1019")
+    ghee_batches_by_name = lookup_records(conn, clock, "batch", "cow ghee")
+    assert ghee_batches_by_sku["status"] == "ok" and ghee_batches_by_sku["count"] >= 1
+    assert ghee_batches_by_name["status"] == "ok" and ghee_batches_by_name["records"][0]["sku_id"] == "SKU-1019"
+    assert lookup_records(conn, clock, "staff", "Ravi")["count"] >= 1
+    assert lookup_records(conn, clock, "sku", "NONEXISTENT_XYZ")["status"] == "empty"

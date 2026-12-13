@@ -195,3 +195,122 @@ def test_per_turn_insights_summary_reset_on_execution_followup(conn, clock, tmp_
     assert r2["preview"]["action_code"] == "ACT-16"
     assert len(r2["preview"]["payload"]["items"]) == 2
     assert "UNIQUE_INSIGHT_MARKER_XYZ" not in r2["reply"]
+
+
+def test_gateway_fail_fast_cooldown_and_multi_model_builders(conn, clock, tmp_path):
+    import time
+
+    from app.agent.gateway import clear_provider_cooldowns
+
+    clear_provider_cooldowns()
+    calls = {"primary": 0, "secondary": 0}
+
+    def fail_429(_msgs):
+        calls["primary"] += 1
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    def ok_struct(_msgs):
+        calls["secondary"] += 1
+        return CoordinatorDecision(route="insights", goal="Check priorities")
+
+    settings = Settings(
+        db_path=str(tmp_path / "wh.db"),
+        checkpoint_db_path=str(tmp_path / "ckpt.db"),
+        timezone="Asia/Kolkata",
+        clock_override="",
+        gemini_api_key="",
+        gemini_model="gemini-3.5-flash",
+        gemini_fallback_model="gemini-3.5-flash-lite",
+        groq_api_key="",
+        groq_model="openai/gpt-oss-120b",
+        max_provider_attempts=3,
+        provider_cooldown_sec=60,
+    )
+    gw = ModelGateway(
+        settings,
+        [
+            ProviderSpec("gemini", "m-dead", ScriptedModel(fail_429, fail_429)),
+            ProviderSpec("gemini", "m-live", ScriptedModel(ok_struct, ok_struct)),
+        ],
+    )
+    deadline = time.monotonic() + 30
+    res1 = gw.invoke_structured(conn, clock, "c1", "COORDINATOR", CoordinatorDecision, [], deadline)
+    res2 = gw.invoke_structured(conn, clock, "c2", "COORDINATOR", CoordinatorDecision, [], deadline)
+    assert res1.route == "insights" and res2.route == "insights"
+    # Fail-fast (1 call despite max_provider_attempts=3) + cooldown skipped m-dead on res2
+    assert calls["primary"] == 1
+    assert calls["secondary"] == 2
+
+    # Multi-model & optional OmniRoute provider builder keeps standard order + backward compatibility
+    cfg_compat = Settings(
+        db_path=str(tmp_path / "wh.db"),
+        checkpoint_db_path=str(tmp_path / "ckpt.db"),
+        timezone="Asia/Kolkata",
+        clock_override="",
+        gemini_api_key="gem-key",
+        gemini_model="g-main",
+        gemini_fallback_model="g-fb",
+        groq_api_key="groq-key",
+        groq_model="q-main",
+        gemini_models=("g1", "g2", "g3"),
+        groq_models=("q1", "q2"),
+        llm_base_url="http://localhost:20128/v1",
+        llm_api_key="omni-key",
+        llm_models=("warehouse-copilot",),
+    )
+    gw_compat = ModelGateway(cfg_compat)
+    assert [(p.provider, p.model_name) for p in gw_compat._providers] == [
+        ("openai_compat", "warehouse-copilot"),
+        ("gemini", "g1"),
+        ("gemini", "g2"),
+        ("gemini", "g3"),
+        ("groq", "q1"),
+        ("groq", "q2"),
+    ]
+
+    # When LLM_BASE_URL is omitted, standard Gemini + Groq order is preserved
+    cfg_std = Settings(
+        db_path=str(tmp_path / "wh.db"),
+        checkpoint_db_path=str(tmp_path / "ckpt.db"),
+        timezone="Asia/Kolkata",
+        clock_override="",
+        gemini_api_key="gem-key",
+        gemini_model="g-main",
+        gemini_fallback_model="g-fb",
+        groq_api_key="groq-key",
+        groq_model="q-main",
+    )
+    gw_std = ModelGateway(cfg_std)
+    assert [(p.provider, p.model_name) for p in gw_std._providers] == [
+        ("gemini", "g-main"),
+        ("gemini", "g-fb"),
+        ("groq", "q-main"),
+    ]
+    clear_provider_cooldowns()
+
+
+def test_tool_loop_guards_repeated_empty_calls(conn, clock, tmp_path):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+
+    def struct_router(_msgs):
+        return CoordinatorDecision(route="execution", goal="Check nonexistent SKU")
+
+    seen_tool_msgs: list[str] = []
+
+    def loopy_tool_agent(msgs):
+        tool_msgs = [m for m in msgs if m.type == "tool"]
+        if len(tool_msgs) == 0:
+            return AIMessage(content="", tool_calls=[{"name": "tool_lookup_records", "args": {"entity_type": "sku", "ref_id": "NO_SUCH_ITEM"}, "id": "t1", "type": "tool_call"}])
+        if len(tool_msgs) == 1:
+            return AIMessage(content="", tool_calls=[{"name": "tool_lookup_records", "args": {"entity_type": "sku", "ref_id": "NO_SUCH_ITEM"}, "id": "t2", "type": "tool_call"}])
+        seen_tool_msgs.extend(str(m.content) for m in tool_msgs)
+        return AIMessage(content="No matching SKU found for NO_SUCH_ITEM. Please clarify the product name or SKU.")
+
+    settings = _test_settings(tmp_path)
+    gw = ModelGateway(settings, [ProviderSpec("mock", "m1", ScriptedModel(struct_router, loopy_tool_agent))])
+    res = run_chat_turn(conn, clock, settings, gw, "conv-repeat", "Do something for NO_SUCH_ITEM")
+    assert res["status"] == "ok"
+    assert "No matching SKU found" in res["reply"]
+    assert any('"repeated_call"' in m for m in seen_tool_msgs)
+    # Only executed the actual DB lookup once despite two identical calls
+    assert conn.execute("SELECT COUNT(*) FROM sys_audit WHERE event_type='TOOL_CALL'").fetchone()[0] == 1

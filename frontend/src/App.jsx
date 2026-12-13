@@ -133,9 +133,7 @@ export default function App() {
   const [turns, setTurns] = useState([]);
   const [preview, setPreview] = useState(null);
   const [editMode, setEditMode] = useState(false);
-  const [editFields, setEditFields] = useState({});
-  const [rawEditMode, setRawEditMode] = useState(false);
-  const [editJson, setEditJson] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState(null);
@@ -298,26 +296,38 @@ export default function App() {
   }
 
   function startEdit() {
-    setEditFields({ ...(preview?.payload || {}) });
-    setEditJson(JSON.stringify(preview?.payload || {}, null, 2));
-    setRawEditMode(false);
+    setEditPrompt("");
     setEditMode(true);
   }
 
   async function handleSaveEdit() {
-    if (!preview || busy) return;
+    if (!preview || busy || !editPrompt.trim()) return;
     setBusy(true);
+    setToast(null);
     try {
-      const patch = rawEditMode ? JSON.parse(editJson) : editFields;
-      const res = await api(`/api/previews/${preview.preview_id}/edit`, {
+      const res = await api(`/api/previews/${preview.preview_id}/revise`, {
         method: "POST",
-        body: JSON.stringify({ expected_content_hash: preview.content_hash, edit_patch: patch }),
+        body: JSON.stringify({
+          expected_content_hash: preview.content_hash,
+          instruction: editPrompt.trim(),
+        }),
       });
-      setPreview(res.preview);
       setEditMode(false);
-      showNotice("info", `Revised preview ${res.preview.preview_id} created. Review and approve below.`);
+      setEditPrompt("");
+      if (res.status === "superseded" && res.preview) {
+        setPreview(res.preview);
+        await loadConversation(convId);
+        showNotice("info", "Proposal updated. Please review and approve below.");
+      } else if (res.status === "returned_to_chat") {
+        setPreview(null);
+        await loadConversation(convId);
+        showNotice("info", "Returned to chat with suggestions so you can decide how to proceed.");
+      } else {
+        showNotice("warn", res.reason || "Could not process that edit request.");
+      }
+      await refreshConversations();
     } catch (e) {
-      showNotice("error", `Edit validation failed: ${e.message}`);
+      showNotice("error", `Edit request failed: ${e.message}`);
     } finally {
       setBusy(false);
     }
@@ -474,9 +484,10 @@ export default function App() {
               <section className="approval-dock" aria-label="Pending Action Preview">
                 <div className="approval-head">
                   <div>
-                    <span className="act-badge">{preview.action_code}</span>
                     <strong>Action Preview Gate</strong>
-                    <span className="mono muted"> · {preview.preview_id} · #{preview.content_hash.slice(0, 8)}</span>
+                    {preview.payload?.task_id && (
+                      <span className="mono muted"> · Task {preview.payload.task_id}</span>
+                    )}
                   </div>
                   <StatusPill value={preview.status} />
                 </div>
@@ -498,10 +509,16 @@ export default function App() {
                 {!editMode ? (
                   <>
                     <div className="kv-grid">
-                      {Object.entries(preview.payload || {}).map(([k, v]) => (
-                        <div key={k} className="kv-item">
-                          <span className="kv-key">{k}</span>
-                          <span className="kv-val mono">{typeof v === "object" ? JSON.stringify(v) : String(v)}</span>
+                      {(preview.display_fields?.length
+                        ? preview.display_fields
+                        : Object.entries(preview.payload || {}).map(([k, v]) => ({
+                            label: k,
+                            value: typeof v === "object" ? JSON.stringify(v) : String(v),
+                          }))
+                      ).map((item, idx) => (
+                        <div key={`${item.label}-${idx}`} className="kv-item">
+                          <span className="kv-key">{item.label}</span>
+                          <span className="kv-val">{item.value}</span>
                         </div>
                       ))}
                     </div>
@@ -514,40 +531,27 @@ export default function App() {
                 ) : (
                   <div className="edit-panel">
                     <div className="edit-head">
-                      <strong>Edit Proposed Fields</strong>
-                      <button className="mini-btn" onClick={() => setRawEditMode((v) => !v)}>
-                        {rawEditMode ? "Switch to Form" : "Switch to JSON"}
-                      </button>
+                      <strong>Tell the Copilot What to Change (or Ask for Options)</strong>
                     </div>
-                    {!rawEditMode ? (
-                      <div className="edit-form">
-                        {Object.entries(editFields).map(([k, v]) => (
-                          <label key={k} className="field-row">
-                            <span>{k}</span>
-                            <input
-                              value={typeof v === "object" && v !== null ? JSON.stringify(v) : (v ?? "")}
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                const orig = preview.payload[k];
-                                let nextVal = raw;
-                                if (typeof orig === "number" && raw !== "" && !Number.isNaN(Number(raw))) {
-                                  nextVal = Number(raw);
-                                } else if (typeof orig === "boolean") {
-                                  nextVal = raw === "true";
-                                } else if (typeof orig === "object" && orig !== null) {
-                                  try { nextVal = JSON.parse(raw); } catch { nextVal = raw; }
-                                }
-                                setEditFields((prev) => ({ ...prev, [k]: nextVal }));
-                              }}
-                            />
-                          </label>
-                        ))}
-                      </div>
-                    ) : (
-                      <textarea rows={6} className="json-editor" value={editJson} onChange={(e) => setEditJson(e.target.value)} />
-                    )}
+                    <textarea
+                      rows={3}
+                      className="json-editor"
+                      style={{ fontFamily: "inherit" }}
+                      value={editPrompt}
+                      onChange={(e) => setEditPrompt(e.target.value)}
+                      placeholder="e.g., 'Who else is free and eligible for this task?' or 'Assign it to Meera instead' or 'Move it an hour later'"
+                      disabled={busy}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSaveEdit();
+                        }
+                      }}
+                    />
                     <div className="approval-actions">
-                      <button className="btn-primary" onClick={handleSaveEdit} disabled={busy}>Save Revised Preview</button>
+                      <button className="btn-primary" onClick={handleSaveEdit} disabled={busy || !editPrompt.trim()}>
+                        {busy ? "Thinking…" : "Apply or Ask"}
+                      </button>
                       <button className="btn-secondary" onClick={() => setEditMode(false)} disabled={busy}>Cancel</button>
                     </div>
                   </div>
@@ -562,7 +566,7 @@ export default function App() {
                 placeholder={
                   preview
                     ? "Chat locked — Approve, Edit, or Reject the pending preview above."
-                    : "Ask any insight or request an action (e.g., 'Assign replenishment for SKU-1008 to Ravi')…"
+                    : "Ask any question or request an action (e.g., 'Assign replenishment for Instant Coffee to Ravi')…"
                 }
                 disabled={Boolean(preview) || busy}
               />

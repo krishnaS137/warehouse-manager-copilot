@@ -6,6 +6,7 @@ import sqlite3
 from typing import Any, Optional
 
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field
 
 from app.clock import Clock
 from app.db import audit, transaction
@@ -24,6 +25,11 @@ from app.insights import (
     lookup_records,
 )
 from app.previews import prepare_preview
+
+
+class BatchActionItem(BaseModel):
+    action_code: str = Field(..., description="Action code such as ACT-11, ACT-12, ACT-14, ACT-15, ACT-16, ACT-17, ACT-20, ACT-21, ACT-22, ACT-23, ACT-24, ACT-25, ACT-27, ACT-28, ACT-29.")
+    params: dict[str, Any] = Field(default_factory=dict, description="Parameters matching that action code (e.g., {'order_id': 'SO-000576', 'operator': 'Ravi Naik'} or {'sku_id': 'SKU-1010', 'qty': 24, 'source': 'WH-02', 'target': 'PCK-A-10'}). Use 'source' and 'target' for locations.")
 
 
 def load_working_memory(conn: sqlite3.Connection, conversation_id: str) -> dict[str, Any]:
@@ -75,6 +81,7 @@ def build_toolsets(
     conversation_id: str,
     correlation_id: str,
     working_memory: dict[str, Any],
+    supersede_preview_id: str | None = None,
 ) -> tuple[list[Any], list[Any], dict[str, Any]]:
     """Return (insights_tools, execution_tools, shared_capture) scoped to this request."""
     capture: dict[str, Any] = {"preview": None}
@@ -94,7 +101,10 @@ def build_toolsets(
         return json.dumps(res)
 
     def _run_prepare(action_code: str, params: dict) -> str:
-        res = prepare_preview(conn, clock, conversation_id, correlation_id, action_code, params)
+        res = prepare_preview(
+            conn, clock, conversation_id, correlation_id, action_code, params,
+            supersede_preview_id=supersede_preview_id,
+        )
         if res.get("status") == "ready":
             capture["preview"] = res["preview"]
             working_memory.setdefault("recent_refs", []).append(res["preview"]["preview_id"])
@@ -155,7 +165,7 @@ def build_toolsets(
 
     @tool
     def tool_lookup_records(entity_type: str, ref_id: Optional[str] = None, limit: int = 25) -> str:
-        """Read-only lookup for staff, sku, bin, dock, equipment, contact, delivery, appointment, order, dispatch_slot, handover, task, ticket, count, discrepancy, adjustment, disposal, transfer, coverage, return, batch, history, outbox, audit."""
+        """Read-only lookup (supports exact IDs, name/SKU search for sku/batch/staff/contact, or omit ref_id to list recent records). Entity types: staff, sku, bin, dock, equipment, contact, delivery, appointment, order, dispatch_slot, handover, task, ticket, count, discrepancy, adjustment, disposal, transfer, coverage, return, batch, history, outbox, audit."""
         res = lookup_records(conn, clock, entity_type, ref_id, limit)
         _audit_tool("lookup_records", {"entity_type": entity_type, "ref_id": ref_id}, res.get("status", "ok"))
         return json.dumps(res)
@@ -210,6 +220,8 @@ def build_toolsets(
         sku_id: Optional[str] = None,
         qty: Optional[int] = None,
         destination_bin_id: Optional[str] = None,
+        source: Optional[str] = None,
+        target: Optional[str] = None,
         pick_bin_id: Optional[str] = None,
         source_bin_id: Optional[str] = None,
         target_kind: Optional[str] = None,
@@ -221,13 +233,13 @@ def build_toolsets(
         reason: Optional[str] = None,
         items: Optional[list[dict]] = None,
     ) -> str:
-        """Prepare preview for warehouse task: ACT-12 (unload), ACT-14 (QC), ACT-15 (putaway), ACT-16 (replenish; pass items=[{sku_id, qty}, ...] to batch multiple products into ONE preview), ACT-17 (cycle count), ACT-21 (pick), ACT-23 (pack), ACT-26 (return inspect)."""
+        """Prepare preview for warehouse task: ACT-12 (unload), ACT-14 (QC), ACT-15 (putaway), ACT-16 (replenish; use source/target or pass items=[{sku_id, qty}, ...] to batch multiple products into ONE preview), ACT-17 (cycle count), ACT-21 (pick), ACT-23 (pack), ACT-26 (return inspect)."""
         code = action_code.strip().upper()
         params_map = {
             "ACT-12": {"delivery_id": delivery_id, "operator": operator, "due_at": due_at},
             "ACT-14": {"batch_id": batch_id, "operator": operator, "due_at": due_at, "reason": reason},
-            "ACT-15": {"sku_id": sku_id, "qty": qty, "destination_bin_id": destination_bin_id, "operator": operator, "due_at": due_at},
-            "ACT-16": {"sku_id": sku_id, "pick_bin_id": pick_bin_id, "source_bin_id": source_bin_id, "qty": qty, "items": items, "operator": operator, "due_at": due_at},
+            "ACT-15": {"sku_id": sku_id, "qty": qty, "destination_bin_id": destination_bin_id or target, "operator": operator, "due_at": due_at},
+            "ACT-16": {"sku_id": sku_id, "source": source or source_bin_id, "target": target or pick_bin_id, "qty": qty, "items": items, "operator": operator, "due_at": due_at},
             "ACT-17": {"target_kind": target_kind, "target_id": target_id, "operator": operator, "due_at": due_at},
             "ACT-21": {"order_id": order_id, "operator": operator, "due_at": due_at},
             "ACT-23": {"order_id": order_id, "operator": operator, "due_at": due_at},
@@ -248,6 +260,8 @@ def build_toolsets(
         batch_id: Optional[str] = None,
         batch_changes: Optional[list[dict]] = None,
         request_type: Optional[str] = None,
+        source: Optional[str] = None,
+        target: Optional[str] = None,
         source_bin_id: Optional[str] = None,
         target_bin_id: Optional[str] = None,
         from_loc: Optional[str] = None,
@@ -256,13 +270,15 @@ def build_toolsets(
         reason: Optional[str] = None,
         note: Optional[str] = None,
     ) -> str:
-        """Prepare preview for stock control: ACT-13 (receipt discrepancy), ACT-18 (adjustment), ACT-19 (quarantine/disposal), ACT-20 (transfer)."""
+        """Prepare preview for stock control: ACT-13 (receipt discrepancy), ACT-18 (adjustment), ACT-19 (quarantine/disposal), ACT-20 (transfer). Use 'source' and 'target' for locations."""
         code = action_code.strip().upper()
+        src = source or source_bin_id or from_loc
+        tgt = target or target_bin_id or to_loc
         params_map = {
             "ACT-13": {"delivery_id": delivery_id, "sku_id": sku_id, "disc_type": disc_type, "qty": qty, "notes": note},
             "ACT-18": {"cnt_id": cnt_id, "bin_id": bin_id, "sku_id": sku_id, "batch_id": batch_id, "batch_changes": batch_changes, "reason": reason},
-            "ACT-19": {"request_type": request_type, "batch_id": batch_id, "source_bin_id": source_bin_id, "target_bin_id": target_bin_id, "qty": qty, "reason": reason, "note": note},
-            "ACT-20": {"sku_id": sku_id, "batch_id": batch_id, "qty": qty, "from_loc": from_loc, "to_loc": to_loc},
+            "ACT-19": {"request_type": request_type, "batch_id": batch_id, "source": src, "target": tgt, "qty": qty, "reason": reason, "note": note},
+            "ACT-20": {"sku_id": sku_id, "batch_id": batch_id, "qty": qty, "source": src, "target": tgt},
         }
         if code not in params_map:
             return json.dumps({"status": "invalid", "reason": f"Unsupported stock control action_code {code}."})
@@ -326,6 +342,12 @@ def build_toolsets(
         return _run_prepare("ACT-29", {k: v for k, v in params.items() if v is not None})
 
     @tool
+    def prepare_batch_actions(actions: list[BatchActionItem]) -> str:
+        """Prepare ONE combined atomic preview for MULTIPLE requested actions in a single turn. Each item MUST have {"action_code": "ACT-XX", "params": {...}}. Never pass free-text reason objects without action_code."""
+        raw = [a.model_dump() if hasattr(a, "model_dump") else dict(a) for a in actions]
+        return _run_prepare("BATCH", {"actions": raw})
+
+    @tool
     def prepare_outbox_message(
         action_code: str,
         report_date: Optional[str] = None,
@@ -356,6 +378,6 @@ def build_toolsets(
         tool_inventory_and_bins, tool_outbound_orders, tool_inbound_deliveries, tool_staffing_and_workload,
         prepare_dock_or_handover, prepare_warehouse_task, prepare_stock_control_request,
         prepare_order_priority, prepare_workforce_or_ticket, prepare_record_update_or_close,
-        prepare_outbox_message,
+        prepare_outbox_message, prepare_batch_actions,
     ]
     return insights_tools, execution_tools, capture

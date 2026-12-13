@@ -304,19 +304,24 @@ def ins_03_order_risk(
     items, missing = [], []
     for o in sorted_orders:
         oid = o["order_id"]
-        lines = conn.execute("SELECT line_no, sku_id, qty FROM erp_order_line WHERE order_id=? ORDER BY line_no", (oid,)).fetchall()
+        lines = conn.execute(
+            "SELECT l.line_no, l.sku_id, s.name AS sku_name, l.qty "
+            "FROM erp_order_line l LEFT JOIN wms_sku s ON s.sku_id=l.sku_id "
+            "WHERE l.order_id=? ORDER BY l.line_no",
+            (oid,),
+        ).fetchall()
         line_details = []
         short_reasons = []
         for l in lines:
-            lno, sku, qty = int(l["line_no"]), l["sku_id"], int(l["qty"])
+            lno, sku, sname, qty = int(l["line_no"]), l["sku_id"], (l["sku_name"] or l["sku_id"]), int(l["qty"])
             picked = picked_by_order_line.get((oid, lno), 0)
             rem = max(0, qty - picked)
             take = min(rem, pool.get(sku, 0))
             pool[sku] = max(0, pool.get(sku, 0) - take)
             shortfall = rem - take
-            line_details.append({"line_no": lno, "sku_id": sku, "ordered_qty": qty, "picked_committed": picked, "provisional_alloc": take, "shortfall": shortfall})
+            line_details.append({"line_no": lno, "sku_id": sku, "sku_name": sname, "ordered_qty": qty, "picked_committed": picked, "provisional_alloc": take, "shortfall": shortfall})
             if shortfall > 0:
-                short_reasons.append(f"{sku} short {shortfall} (needs {rem} unpicked, {take} provisionally available)")
+                short_reasons.append(f"{sname} short {shortfall} (needs {rem} unpicked, {take} provisionally available)")
 
         reasons = []
         hours_left = None
@@ -451,6 +456,19 @@ def ins_04_sku_and_pick_bin_stock(
                 "suggested_replenish_qty": max(0, min(int(pb["usable_reserve_qty"]), int(pb["capacity_units"]) - int(pb["usable_qty"]) - open_r)),
             }
 
+        open_qc_rows = conn.execute(
+            "SELECT t.task_id, t.status, s.full_name AS assigned_to "
+            "FROM task_task t JOIN wms_batch b ON b.batch_id=t.linked_ref "
+            "LEFT JOIN hr_staff s ON s.staff_id=t.owner_id "
+            "WHERE t.task_type='QUALITY_INSPECTION' AND b.sku_id=? "
+            "AND t.status IN ('OPEN','IN_PROGRESS','BLOCKED')",
+            (sid,),
+        ).fetchall()
+        open_qc_info = [
+            {"task_id": q["task_id"], "status": q["status"], "assigned_to": q["assigned_to"]}
+            for q in open_qc_rows
+        ]
+
         items.append({
             "sku_id": sid,
             "name": r["name"],
@@ -469,6 +487,7 @@ def ins_04_sku_and_pick_bin_stock(
             "is_low_sku": is_low_sku,
             "wh2_qty": wh2_map.get(sid, 0),
             "open_transfer_qty": open_trf_by_sku.get(sid, 0),
+            "open_qc_tasks": open_qc_info,
             "pick_bin": pb_info,
         })
 
@@ -565,15 +584,37 @@ def ins_05_zone_capacity(conn: sqlite3.Connection, clock: Clock, zone_code: str 
                 "reason": f"Zone {z['zone_code']} is at {z['fill_pct']}% ({z['units']}/{z['capacity_units']}); move slow-moving stock to an emptier reserve bin or WH-02.",
             })
 
+    qtn_status = []
+    for qr in conn.execute(
+        "SELECT b.batch_id, s.name AS sku_name, SUM(st.qty) AS qty, "
+        "t.task_id AS open_qc_task, hr.full_name AS assigned_to "
+        "FROM wms_stock st "
+        "JOIN wms_bin bn ON bn.bin_id=st.bin_id "
+        "JOIN wms_zone z ON z.zone_code=bn.zone_code "
+        "JOIN wms_batch b ON b.batch_id=st.batch_id "
+        "JOIN wms_sku s ON s.sku_id=b.sku_id "
+        "LEFT JOIN task_task t ON t.task_type='QUALITY_INSPECTION' AND t.linked_ref=b.batch_id AND t.status IN ('OPEN','IN_PROGRESS','BLOCKED') "
+        "LEFT JOIN hr_staff hr ON hr.staff_id=t.owner_id "
+        "WHERE z.zone_type='QUARANTINE' AND st.qty>0 "
+        "GROUP BY b.batch_id, s.name, t.task_id, hr.full_name "
+        "ORDER BY s.name"
+    ):
+        qtn_status.append({
+            "sku_name": qr["sku_name"],
+            "qty": int(qr["qty"]),
+            "qc_already_assigned": bool(qr["open_qc_task"]),
+            "assigned_to": qr["assigned_to"],
+        })
+
     return _envelope(
         "INS-05",
         clock,
         {"threshold_pct": threshold},
         sellable_items,
-        {"near_full_count": sum(1 for x in sellable_items if x["near_full"]), "held_zones": held_zones},
+        {"near_full_count": sum(1 for x in sellable_items if x["near_full"]), "held_zones": held_zones, "quarantine_qc_status": qtn_status},
         missing,
         f"Only PICK and RESERVE zones count toward storage fullness (flagged >= {threshold}%); held/staging zones are listed separately.",
-        ["v_zone_fill"],
+        ["v_zone_fill", "task_task"],
         recs,
     )
 
@@ -1126,7 +1167,7 @@ def lookup_records(
     apply_clock(conn, clock)
     queries = {
         "staff": ("SELECT s.staff_id, s.full_name, s.shift_code, s.weekly_off_dow, s.active, r.status AS today_roster "
-                  "FROM hr_staff s LEFT JOIN hr_roster r ON r.staff_id=s.staff_id AND r.work_date=? ", "staff_id", True),
+                  "FROM hr_staff s LEFT JOIN hr_roster r ON r.staff_id=s.staff_id AND r.work_date=? ", "s.staff_id", True),
         "sku": ("SELECT * FROM v_sku_stock ", "sku_id", False),
         "bin": ("SELECT * FROM v_bin_load ", "bin_id", False),
         "dock": ("SELECT * FROM tms_dock ", "dock_id", False),
@@ -1157,24 +1198,67 @@ def lookup_records(
 
     base_sql, id_col, needs_date = queries[key]
     params: list = [clock.business_date()] if needs_date else []
+    row_limit = max(1, min(int(limit), 100))
     if ref_id:
         base_sql += f"WHERE {id_col}=? "
         params.append(ref_id)
     base_sql += f"ORDER BY {id_col} DESC LIMIT ?"
-    params.append(max(1, min(int(limit), 100)))
+    params.append(row_limit)
     rows = [dict(r) for r in conn.execute(base_sql, params).fetchall()]
+
+    # Fuzzy / cross-key fallback when exact ID match returns nothing for common search entities
+    if ref_id and not rows:
+        needle = ref_id.strip()
+        like_pat = f"%{needle.lower()}%"
+        if key == "sku":
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM v_sku_stock WHERE LOWER(name) LIKE ? ORDER BY sku_id ASC LIMIT ?",
+                    (like_pat, row_limit),
+                ).fetchall()
+            ]
+        elif key == "batch":
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT b.* FROM wms_batch b LEFT JOIN v_sku_stock s ON s.sku_id=b.sku_id "
+                    "WHERE UPPER(b.sku_id)=UPPER(?) OR LOWER(s.name) LIKE ? "
+                    "ORDER BY b.batch_id DESC LIMIT ?",
+                    (needle, like_pat, row_limit),
+                ).fetchall()
+            ]
+        elif key == "staff":
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT s.staff_id, s.full_name, s.shift_code, s.weekly_off_dow, s.active, r.status AS today_roster "
+                    "FROM hr_staff s LEFT JOIN hr_roster r ON r.staff_id=s.staff_id AND r.work_date=? "
+                    "WHERE LOWER(s.full_name) LIKE ? ORDER BY s.staff_id ASC LIMIT ?",
+                    (clock.business_date(), like_pat, row_limit),
+                ).fetchall()
+            ]
+        elif key == "contact":
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM tms_contact WHERE LOWER(name) LIKE ? ORDER BY contact_id ASC LIMIT ?",
+                    (like_pat, row_limit),
+                ).fetchall()
+            ]
 
     # Enrich child lines when looking up a single record
     if ref_id and len(rows) == 1:
+        matched_id = rows[0][id_col.split(".")[-1]]
         if key == "order":
-            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM erp_order_line WHERE order_id=?", (ref_id,))]
-            rows[0]["commitments"] = [dict(c) for c in conn.execute("SELECT * FROM wms_pick_commitment WHERE order_id=?", (ref_id,))]
+            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM erp_order_line WHERE order_id=?", (matched_id,))]
+            rows[0]["commitments"] = [dict(c) for c in conn.execute("SELECT * FROM wms_pick_commitment WHERE order_id=?", (matched_id,))]
         elif key == "delivery":
-            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM tms_delivery_line WHERE delivery_id=?", (ref_id,))]
+            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM tms_delivery_line WHERE delivery_id=?", (matched_id,))]
         elif key == "task":
-            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM task_line WHERE task_id=?", (ref_id,))]
+            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM task_line WHERE task_id=?", (matched_id,))]
         elif key == "adjustment":
-            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM wms_adjustment_line WHERE adj_id=?", (ref_id,))]
+            rows[0]["lines"] = [dict(l) for l in conn.execute("SELECT * FROM wms_adjustment_line WHERE adj_id=?", (matched_id,))]
         elif key == "audit" and rows[0].get("detail_json"):
             rows[0]["detail"] = json.loads(rows[0]["detail_json"])
 

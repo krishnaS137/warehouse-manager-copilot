@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.agent.gateway import ModelGateway
-from app.agent.graph import run_chat_turn
+from app.agent.graph import run_chat_turn, run_preview_revision_turn
 from app.agent.tools import load_working_memory
 from app.clock import Clock
 from app.config import Settings, load_settings
@@ -63,6 +63,11 @@ class PreviewRejectIn(BaseModel):
 class PreviewEditIn(BaseModel):
     expected_content_hash: str
     edit_patch: dict[str, Any]
+
+
+class PreviewReviseIn(BaseModel):
+    expected_content_hash: str
+    instruction: str
 
 
 def create_app(
@@ -169,7 +174,7 @@ def create_app(
                 raise HTTPException(status_code=400, detail=res)
             if prv:
                 if res["status"] == "committed" and not res.get("replayed"):
-                    append_turn(conn, clk, prv["conversation_id"], "COPILOT", f"Approved and committed: {prv['summary']} (Ref: {res['result_ref']}).")
+                    append_turn(conn, clk, prv["conversation_id"], "COPILOT", f"Approved and completed: {prv['summary']}")
                 elif res["status"] == "stale":
                     suffix = " An updated preview is ready for review." if res.get("fresh_preview") else ""
                     append_turn(conn, clk, prv["conversation_id"], "COPILOT", f"Could not apply the change because warehouse state changed: {res['reason']}{suffix}")
@@ -188,7 +193,7 @@ def create_app(
             if res["status"] == "invalid":
                 raise HTTPException(status_code=400, detail=res)
             if prv and res["status"] == "rejected":
-                append_turn(conn, clk, prv["conversation_id"], "COPILOT", f"Preview rejected ({prv['action_code']}). No warehouse records were changed.")
+                append_turn(conn, clk, prv["conversation_id"], "COPILOT", "Proposal rejected. No warehouse records were changed.")
             return {**res, "correlation_id": corr_id}
         finally:
             conn.close()
@@ -201,6 +206,22 @@ def create_app(
         try:
             res = decide_preview(conn, clk, preview_id, "edit", body.expected_content_hash, corr_id, edit_patch=body.edit_patch)
             if res["status"] in ("invalid", "needs_input", "conflict"):
+                raise HTTPException(status_code=400, detail=res)
+            return {**res, "correlation_id": corr_id}
+        finally:
+            conn.close()
+
+    @app.post("/api/previews/{preview_id}/revise")
+    def revise_preview(preview_id: str, body: PreviewReviseIn):
+        clk = _clock()
+        corr_id = f"corr-{uuid.uuid4().hex[:12]}"
+        instruction = body.instruction.strip()
+        if not instruction:
+            raise HTTPException(status_code=400, detail={"status": "invalid", "reason": "Please enter what you would like to change or ask."})
+        conn = _conn()
+        try:
+            res = run_preview_revision_turn(conn, clk, cfg, _gateway(), preview_id, body.expected_content_hash, instruction, correlation_id=corr_id)
+            if res["status"] == "invalid":
                 raise HTTPException(status_code=400, detail=res)
             return {**res, "correlation_id": corr_id}
         finally:

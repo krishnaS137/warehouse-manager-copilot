@@ -220,12 +220,73 @@ def read_back_entity(conn: sqlite3.Connection, ref: str | None) -> dict[str, Any
 
 # --- ACT-11 Inbound Dock Appointment -----------------------------------------
 
+def _find_free_dock_slot(
+    conn: sqlite3.Connection,
+    clock: Clock,
+    direction: str,
+    preferred_dock: str | None,
+    preferred_start: datetime | None,
+    duration_min: int,
+    exclude_apt_id: str | None = None,
+) -> tuple[sqlite3.Row | None, datetime | None, datetime | None, list[str]]:
+    """Find the best free active dock and valid operating-hours slot."""
+    settings = get_settings_map(conn)
+    if preferred_dock:
+        docks = conn.execute(
+            "SELECT * FROM tms_dock WHERE dock_id=? AND active=1 AND direction=?",
+            (preferred_dock, direction),
+        ).fetchall()
+    else:
+        docks = conn.execute(
+            "SELECT * FROM tms_dock WHERE active=1 AND direction=? ORDER BY dock_id",
+            (direction,),
+        ).fetchall()
+    if not docks:
+        return None, None, None, []
+
+    base_start = preferred_start if preferred_start is not None else clock.now() + timedelta(minutes=15)
+    # Round up to next 15-minute mark for neat scheduling
+    base_utc = base_start.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    rem_m = base_utc.minute % 15
+    if rem_m:
+        base_utc += timedelta(minutes=(15 - rem_m))
+    min_start = clock.now().astimezone(timezone.utc) + timedelta(minutes=5)
+    if base_utc < min_start:
+        base_utc = min_start.replace(second=0, microsecond=0)
+        rem_m = base_utc.minute % 15
+        if rem_m:
+            base_utc += timedelta(minutes=(15 - rem_m))
+
+    tbl = "tms_appointment" if direction == "INBOUND" else "tms_dispatch_slot"
+    id_col = "apt_id" if direction == "INBOUND" else "dsp_id"
+
+    # Try preferred time first, then step forward in 30-min increments up to 12 hours
+    for offset_min in range(0, 12 * 60 + 1, 30):
+        cand_start = base_utc + timedelta(minutes=offset_min)
+        cand_end = cand_start + timedelta(minutes=duration_min)
+        if validate_operating_slot(cand_start, cand_end, clock.now(), settings):
+            continue
+        s_iso = cand_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+        e_iso = cand_end.strftime("%Y-%m-%dT%H:%M:%SZ")
+        for dock in docks:
+            if direction == "INBOUND":
+                clash = conn.execute(
+                    f"SELECT {id_col} FROM {tbl} WHERE dock_id=? AND status='BOOKED' AND start_at<? AND end_at>? AND {id_col}<>?",
+                    (dock["dock_id"], e_iso, s_iso, exclude_apt_id or ""),
+                ).fetchone()
+            else:
+                clash = conn.execute(
+                    f"SELECT {id_col} FROM {tbl} WHERE dock_id=? AND status='BOOKED' AND start_at<? AND end_at>?",
+                    (dock["dock_id"], e_iso, s_iso),
+                ).fetchone()
+            if not clash:
+                return dock, cand_start, cand_end, [d["dock_id"] for d in docks]
+    return None, None, None, [d["dock_id"] for d in docks]
+
+
 def _prep_act11(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
-    missing = [k for k in ("delivery_id", "dock_id", "start_at") if not p.get(k)]
-    if not p.get("duration_min") and not p.get("end_at"):
-        missing.append("duration_min")
-    if missing:
-        return _needs(missing, f"Missing required appointment fields: {', '.join(missing)}.")
+    if not p.get("delivery_id"):
+        return _needs(["delivery_id"], "Please tell me which inbound delivery you want to schedule.")
 
     dlv = conn.execute("SELECT * FROM tms_delivery WHERE delivery_id=?", (p["delivery_id"],)).fetchone()
     if not dlv:
@@ -233,40 +294,71 @@ def _prep_act11(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     if dlv["status"] in ("RECEIVED", "CANCELLED"):
         return _invalid(f"Delivery {dlv['delivery_id']} is already {dlv['status']}.")
 
-    dock = conn.execute("SELECT * FROM tms_dock WHERE dock_id=? AND active=1", (p["dock_id"],)).fetchone()
-    if not dock or dock["direction"] != "INBOUND":
-        return _invalid(f"Dock {p['dock_id']} is not an active INBOUND dock in WH-01.")
-
-    start_dt = parse_iso(p["start_at"])
-    end_dt = parse_iso(p["end_at"]) if p.get("end_at") else start_dt + timedelta(minutes=int(p["duration_min"]))
-    settings = get_settings_map(conn)
-    slot_err = validate_operating_slot(start_dt, end_dt, clock.now(), settings)
-    if slot_err:
-        return _invalid(slot_err)
-
-    start_iso = start_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    end_iso = end_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     reschedule_id = p.get("reschedule_apt_id")
     existing = conn.execute("SELECT apt_id FROM tms_appointment WHERE delivery_id=? AND status='BOOKED'", (dlv["delivery_id"],)).fetchone()
     if existing and existing["apt_id"] != reschedule_id:
         if p.get("reschedule"):
             reschedule_id = existing["apt_id"]
         else:
-            return _conflict(f"Delivery {dlv['delivery_id']} already has booked appointment {existing['apt_id']}.", existing_ref=existing["apt_id"])
+            return _conflict("This inbound delivery already has a booked dock appointment.", existing_ref=existing["apt_id"])
 
+    duration_min = int(p["duration_min"]) if p.get("duration_min") else 60
+    warnings: list[str] = []
+    auto_picked: list[str] = []
+
+    if p.get("dock_id"):
+        dock = conn.execute("SELECT * FROM tms_dock WHERE dock_id=? AND active=1", (p["dock_id"],)).fetchone()
+        if not dock or dock["direction"] != "INBOUND":
+            return _invalid("Selected dock is not an active inbound dock.")
+    else:
+        dock = None
+
+    if p.get("start_at"):
+        start_dt = parse_iso(p["start_at"])
+        end_dt = parse_iso(p["end_at"]) if p.get("end_at") else start_dt + timedelta(minutes=duration_min)
+        settings = get_settings_map(conn)
+        slot_err = validate_operating_slot(start_dt, end_dt, clock.now(), settings)
+        if slot_err:
+            return _invalid(slot_err)
+        if dock is None:
+            dock, _, _, _ = _find_free_dock_slot(conn, clock, "INBOUND", None, start_dt, duration_min, exclude_apt_id=reschedule_id)
+            if dock is None:
+                return _conflict("No inbound dock is free in that time window. Would you like me to suggest the next available slot?")
+            auto_picked.append("dock")
+    else:
+        pref_start = parse_iso(dlv["expected_at"]) if dlv["expected_at"] else None
+        dock, start_dt, end_dt, _ = _find_free_dock_slot(
+            conn, clock, "INBOUND", dock["dock_id"] if dock else None, pref_start, duration_min, exclude_apt_id=reschedule_id
+        )
+        if dock is None or start_dt is None or end_dt is None:
+            return _conflict("No free inbound dock slot is available within the next 12 operating hours.")
+        if not p.get("dock_id"):
+            auto_picked.append("dock")
+        auto_picked.append("start time")
+        if not p.get("duration_min") and not p.get("end_at"):
+            auto_picked.append(f"default duration ({duration_min} min)")
+
+    start_iso = start_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = end_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     clash = conn.execute(
         "SELECT apt_id, delivery_id FROM tms_appointment WHERE dock_id=? AND status='BOOKED' AND start_at<? AND end_at>? AND apt_id<>?",
         (dock["dock_id"], end_iso, start_iso, reschedule_id or ""),
     ).fetchone()
     if clash:
-        return _conflict(f"Dock {dock['dock_id']} already booked by {clash['apt_id']} ({clash['delivery_id']}) in that window.", existing_ref=clash["apt_id"])
+        return _conflict("That inbound dock is already booked in this time window.", existing_ref=clash["apt_id"])
 
+    if auto_picked:
+        warnings.append(f"Auto-selected eligible {', '.join(auto_picked)}. You can edit before approving.")
+
+    sup = conn.execute("SELECT name FROM tms_contact WHERE contact_id=?", (dlv["supplier_id"],)).fetchone()
+    sup_label = sup["name"] if sup else "supplier"
     payload = {"delivery_id": dlv["delivery_id"], "dock_id": dock["dock_id"], "start_at": start_iso, "end_at": end_iso, "reschedule_apt_id": reschedule_id}
-    verb = f"Reschedule {reschedule_id} ->" if reschedule_id else "Schedule"
+    verb = "Reschedule" if reschedule_id else "Schedule"
     return _ready(
         payload, payload,
-        f"{verb} inbound appointment for {dlv['delivery_id']} on {dock['dock_id']} ({start_iso} to {end_iso}).",
-        ["Create BOOKED dock appointment", "Set delivery status to SCHEDULED"] + ([f"Mark {reschedule_id} RESCHEDULED"] if reschedule_id else []),
+        f"{verb} inbound appointment for {sup_label} delivery on Inbound {dock['label'] if 'label' in dock.keys() and dock['label'] else dock['dock_id'].replace('DOCK-', 'Dock ')} ({start_iso} to {end_iso}).",
+        ["Create booked dock appointment", "Mark delivery as scheduled"] + (["Mark previous appointment as rescheduled"] if reschedule_id else []),
+        warnings,
     )
 
 
@@ -556,7 +648,7 @@ def _prep_act15(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     return _ready(
         payload, {**payload, "target_key": target_key, "total_qty": tot_qty},
         f"Assign putaway of {tot_qty} units across {len(built_lines)} line(s) to {staff['full_name']}: " + ", ".join(f"{l['qty']} {l['batch_id']} {l['from_loc']}->{l['to_loc']}" for l in built_lines),
-        ["Create PUTAWAY task + task_lines (stock moves only on ACT-29 CLOSE)", f"Notify {staff['full_name']}"],
+        ["Create putaway task (stock updates once the task is completed)", f"Notify {staff['full_name']}"],
         warnings,
     )
 
@@ -642,6 +734,11 @@ def _plan_single_replenish(conn: sqlite3.Connection, item: dict[str, Any]) -> di
 
 
 def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
+    p = {
+        **p,
+        "source_bin_id": p.get("source_bin_id") or p.get("source") or p.get("from_loc"),
+        "pick_bin_id": p.get("pick_bin_id") or p.get("target") or p.get("target_bin_id") or p.get("to_loc"),
+    }
     raw_items = p.get("items")
     if not raw_items:
         plan = _plan_single_replenish(conn, p)
@@ -663,7 +760,7 @@ def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         return _ready(
             payload, {**payload, "lines": plan["lines"]},
             f"Replenish {plan['qty']} units of {plan['sku_name']} ({plan['source_bin_id']} -> {plan['pick_bin_id']}), assigned to {staff['full_name']}.",
-            ["Create REPLENISH task + task_lines (stock moves on ACT-29 CLOSE)", f"Notify {staff['full_name']}"],
+            ["Create replenishment task (stock updates once the task is completed)", f"Notify {staff['full_name']}"],
             warnings,
         )
 
@@ -712,7 +809,7 @@ def _prep_act16(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         payload,
         {**payload, "plan_items": valid_plans},
         f"Replenish {len(valid_plans)} product(s) assigned to {staff['full_name']}: {item_summary}.",
-        [f"Create {len(valid_plans)} REPLENISH task(s) + task_lines (stock moves on ACT-29 CLOSE)", f"Send 1 grouped assignment notice to {staff['full_name']}"],
+        [f"Create {len(valid_plans)} replenishment task(s) (stock updates once completed)", f"Send 1 grouped assignment notice to {staff['full_name']}"],
         warnings,
     )
 
@@ -915,7 +1012,7 @@ def _prep_act18(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     return _ready(
         payload, validated,
         f"Raise stock adjustment on {cnt['bin_id']} ({cnt['sku_id']}) for {diff:+d} units from {cnt['cnt_id']}: {raw_changes}.",
-        ["Create PENDING wms_adjustment_request + lines (stock adjusts on ACT-29 CLOSE)", "Notify inventory controller"],
+        ["Create pending stock adjustment request (stock updates once approved/closed)", "Notify inventory controller"],
     )
 
 
@@ -939,6 +1036,11 @@ def _exec_act18(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -
 # --- ACT-19 Quarantine or Disposal Request -----------------------------------
 
 def _prep_act19(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
+    p = {
+        **p,
+        "source_bin_id": p.get("source_bin_id") or p.get("source") or p.get("from_loc"),
+        "target_bin_id": p.get("target_bin_id") or p.get("target") or p.get("to_loc"),
+    }
     missing = [k for k in ("request_type", "batch_id", "source_bin_id", "qty", "reason") if not p.get(k)]
     if missing:
         return _needs(missing, f"Missing quarantine/disposal fields: {', '.join(missing)}.")
@@ -1010,7 +1112,7 @@ def _prep_act19(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     return _ready(
         payload, {**payload, "ic_id": _inventory_controller_id(conn, clock)},
         f"Request {req_type} of {qty} x {batch['batch_id']} ({batch['sku_id']}) from {p['source_bin_id']} to {target_bin} ({reason}).",
-        [f"Create PENDING wms_disposal_request ({target_ztype})", "Notify inventory controller (stock moves on ACT-29 CLOSE)"],
+        [f"Create pending {req_type.lower()} request", "Notify inventory controller (stock moves once completed)"],
         warnings,
     )
 
@@ -1033,9 +1135,13 @@ def _exec_act19(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -
 # --- ACT-20 Stock Transfer Request (D6 / D30) --------------------------------
 
 def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
+    src_val = p.get("source") or p.get("from_loc") or p.get("source_bin_id")
+    dst_val = p.get("target") or p.get("to_loc") or p.get("target_bin_id") or p.get("pick_bin_id")
+    p = {**p, "from_loc": src_val, "to_loc": dst_val}
     missing = [k for k in ("sku_id", "qty", "from_loc", "to_loc") if not p.get(k)]
     if missing:
-        return _needs(missing, f"Missing transfer fields: {', '.join(missing)}.")
+        friendly = {"sku_id": "product", "qty": "quantity", "from_loc": "source location", "to_loc": "target location"}
+        return _needs(missing, f"Missing transfer details: {', '.join(friendly.get(m, m) for m in missing)}.")
     sku_row = _resolve_sku(conn, p["sku_id"])
     if not sku_row:
         return _invalid(f"SKU '{p['sku_id']}' not found.")
@@ -1058,7 +1164,9 @@ def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         if not d_bin or d_bin["wh_id"] != "WH-01":
             return _invalid("Transfer from WH-02 must go to a valid WH-01 bin (WH-02 to external site is refused).")
         if sku_row["is_perishable"] == 1:
-            return _invalid("Perishable SKUs cannot be transferred from WH-02 to WH-01 (D30: no expiry metadata).")
+            return _invalid(
+                f"{sku_row['name']} is perishable and cannot be transferred from the backup warehouse to the main warehouse because expiry dates are not tracked there."
+            )
         trf_type = "FROM_WH02"
     else:
         s_bin = conn.execute("SELECT z.wh_id, z.zone_type FROM wms_bin b JOIN wms_zone z ON z.zone_code=b.zone_code WHERE b.bin_id=?", (src,)).fetchone()
@@ -1102,7 +1210,7 @@ def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     return _ready(
         payload, {**payload, "ic_id": _inventory_controller_id(conn, clock)},
         f"Request {trf_type} transfer of {qty} x {sku_row['name']} from {src} to {dst}.",
-        ["Create PENDING wms_transfer_request (stock moves on ACT-29 CLOSE)", "Notify inventory controller"],
+        ["Create pending transfer request (stock moves once completed)", "Notify inventory controller"],
     )
 
 
@@ -1259,38 +1367,80 @@ def _exec_act23(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -
 # --- ACT-24 Dispatch Dock Slot + Loading Task (Atomic Multi-System) -----------
 
 def _prep_act24(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
-    missing = [k for k in ("order_id", "dock_id", "carrier_id", "start_at") if not p.get(k)]
-    if not p.get("duration_min") and not p.get("end_at"):
-        missing.append("duration_min")
-    if missing:
-        return _needs(missing, f"Missing dispatch slot fields: {', '.join(missing)}.")
+    if not p.get("order_id"):
+        return _needs(["order_id"], "Please tell me which packed customer order you want to dispatch.")
 
     order = conn.execute("SELECT * FROM erp_order WHERE order_id=?", (p["order_id"],)).fetchone()
     if not order:
-        return _invalid(f"Order {p['order_id']} not found.")
+        return _invalid("That customer order could not be found.")
     if order["status"] != "PACKED":
-        return _invalid(f"Order {order['order_id']} is {order['status']} (must be PACKED before loading/slot).")
+        return _invalid(f"This order is currently {order['status'].lower()} (it must be packed before booking a dispatch slot).")
 
     dup_slot = conn.execute("SELECT dsp_id FROM tms_dispatch_slot WHERE order_id=? AND status='BOOKED'", (order["order_id"],)).fetchone()
     if dup_slot:
-        return _conflict(f"Order {order['order_id']} already has booked dispatch slot {dup_slot['dsp_id']}.", existing_ref=dup_slot["dsp_id"])
+        return _conflict("This order already has a booked dispatch slot.", existing_ref=dup_slot["dsp_id"])
     dup_tsk = conn.execute("SELECT task_id FROM task_task WHERE task_type='LOADING' AND target_key=? AND status IN ('OPEN','IN_PROGRESS','BLOCKED')", (order["order_id"],)).fetchone()
     if dup_tsk:
-        return _conflict(f"Order {order['order_id']} already has open loading task {dup_tsk['task_id']}.", existing_ref=dup_tsk["task_id"])
+        return _conflict("This order already has an open loading task.", existing_ref=dup_tsk["task_id"])
 
-    dock = conn.execute("SELECT * FROM tms_dock WHERE dock_id=? AND active=1", (p["dock_id"],)).fetchone()
-    if not dock or dock["direction"] != "OUTBOUND":
-        return _invalid(f"Dock {p['dock_id']} is not an active OUTBOUND dock.")
-    car = conn.execute("SELECT * FROM tms_contact WHERE contact_id=? AND kind='CARRIER'", (p["carrier_id"],)).fetchone()
-    if not car:
-        return _invalid(f"Carrier {p['carrier_id']} not found.")
+    duration_min = int(p["duration_min"]) if p.get("duration_min") else 30
+    auto_picked: list[str] = []
 
-    start_dt = parse_iso(p["start_at"])
-    end_dt = parse_iso(p["end_at"]) if p.get("end_at") else start_dt + timedelta(minutes=int(p["duration_min"]))
-    settings = get_settings_map(conn)
-    slot_err = validate_operating_slot(start_dt, end_dt, clock.now(), settings)
-    if slot_err:
-        return _invalid(slot_err)
+    if p.get("dock_id"):
+        dock = conn.execute("SELECT * FROM tms_dock WHERE dock_id=? AND active=1", (p["dock_id"],)).fetchone()
+        if not dock or dock["direction"] != "OUTBOUND":
+            return _invalid("Selected dock is not an active outbound dock.")
+    else:
+        dock = None
+
+    if p.get("carrier_id"):
+        car = conn.execute("SELECT * FROM tms_contact WHERE contact_id=? AND kind='CARRIER'", (p["carrier_id"],)).fetchone()
+        if not car:
+            return _invalid("Selected carrier could not be found.")
+    else:
+        # Auto-pick the active carrier with fewest booked slots today for balanced eligibility
+        car = conn.execute(
+            "SELECT c.*, COUNT(s.dsp_id) AS booked_count "
+            "FROM tms_contact c "
+            "LEFT JOIN tms_dispatch_slot s ON s.carrier_id=c.contact_id AND s.status='BOOKED' "
+            "WHERE c.kind='CARRIER' "
+            "GROUP BY c.contact_id "
+            "ORDER BY booked_count ASC, c.contact_id ASC LIMIT 1"
+        ).fetchone()
+        if not car:
+            return _invalid("No active carrier is configured in the system.")
+        auto_picked.append(f"carrier ({car['name']})")
+
+    if p.get("start_at"):
+        start_dt = parse_iso(p["start_at"])
+        end_dt = parse_iso(p["end_at"]) if p.get("end_at") else start_dt + timedelta(minutes=duration_min)
+        settings = get_settings_map(conn)
+        slot_err = validate_operating_slot(start_dt, end_dt, clock.now(), settings)
+        if slot_err:
+            return _invalid(slot_err)
+        if dock is None:
+            dock, _, _, _ = _find_free_dock_slot(conn, clock, "OUTBOUND", None, start_dt, duration_min)
+            if dock is None:
+                return _conflict("No outbound dock is free at that time. Would you like me to suggest the next open slot?")
+            auto_picked.append("free outbound dock")
+    else:
+        # Aim to finish before order cutoff when possible; otherwise earliest valid free slot
+        pref_start: datetime | None = None
+        if order["cutoff_at"]:
+            cutoff_dt = parse_iso(order["cutoff_at"])
+            candidate = cutoff_dt - timedelta(minutes=duration_min)
+            if candidate > clock.now() + timedelta(minutes=5):
+                pref_start = candidate
+        dock, start_dt, end_dt, _ = _find_free_dock_slot(
+            conn, clock, "OUTBOUND", dock["dock_id"] if dock else None, pref_start, duration_min
+        )
+        if dock is None or start_dt is None or end_dt is None:
+            return _conflict("No free outbound dock slot is available within the next 12 operating hours.")
+        if not p.get("dock_id"):
+            auto_picked.append("free outbound dock")
+        auto_picked.append("time slot")
+        if not p.get("duration_min") and not p.get("end_at"):
+            auto_picked.append(f"default duration ({duration_min} min)")
 
     start_iso = start_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     end_iso = end_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1299,20 +1449,25 @@ def _prep_act24(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         (dock["dock_id"], end_iso, start_iso),
     ).fetchone()
     if clash:
-        return _conflict(f"Outbound dock {dock['dock_id']} clashes with {clash['dsp_id']} ({clash['order_id']}).", existing_ref=clash["dsp_id"])
+        return _conflict("That outbound dock is already booked during this time window.", existing_ref=clash["dsp_id"])
 
     warnings: list[str] = []
+    if auto_picked:
+        warnings.append(f"Auto-selected eligible {', '.join(auto_picked)}. You can edit before approving.")
     if order["cutoff_at"] and end_iso > order["cutoff_at"]:
-        warnings.append(f"Dispatch slot ends ({end_iso}) after order cutoff ({order['cutoff_at']}).")
+        warnings.append(f"Dispatch slot ends ({end_iso}) after the order cutoff ({order['cutoff_at']}).")
     staff, err = _resolve_staff_for_action(conn, clock, p.get("operator"), "LOADING", start_iso, warnings)
     if err:
         return err
 
+    cust = conn.execute("SELECT name FROM erp_customer WHERE customer_id=?", (order["customer_id"],)).fetchone()
+    cust_name = cust["name"] if cust else "customer"
+    dock_label = f"Outbound {dock['dock_id'].replace('DOCK-', 'Dock ')}"
     payload = {"order_id": order["order_id"], "dock_id": dock["dock_id"], "carrier_id": car["contact_id"], "start_at": start_iso, "end_at": end_iso, "operator": staff["staff_id"]}
     return _ready(
         payload, {**payload, "priority": order["priority"]},
-        f"Book dispatch slot on {dock['dock_id']} ({start_iso}–{end_iso}, {car['name']}) and assign LOADING task for {order['order_id']} to {staff['full_name']}.",
-        ["Create BOOKED dispatch slot + LOADING task in one atomic write", f"Notify {staff['full_name']}"],
+        f"Book dispatch slot on {dock_label} ({start_iso}–{end_iso}, {car['name']}) and assign loading task for {cust_name} order to {staff['full_name']}.",
+        ["Create booked dispatch slot and loading task together", f"Notify {staff['full_name']}"],
         warnings,
     )
 
@@ -2047,6 +2202,90 @@ def _exec_ext01(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -
     return msg_id, {"recipient_id": v["recipient_id"], "target_id": v["target_id"]}
 
 
+# --- BATCH Multi-Action Preview (Atomic All-or-Nothing Execution) -------------
+
+def _prep_batch(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
+    raw_actions = p.get("actions") or []
+    if not isinstance(raw_actions, list) or not raw_actions:
+        return _needs(["actions"], "Provide at least one action to include in the batch preview.")
+
+    valid_entries: list[dict[str, Any]] = []
+    skipped_warnings: list[str] = []
+    effects: list[str] = []
+    summaries: list[str] = []
+
+    # Track dock windows reserved by earlier ACT-11/ACT-24 items in the same batch so they don't clash
+    reserved_windows: list[tuple[str, str, str]] = []
+
+    for idx, item in enumerate(raw_actions, start=1):
+        if not isinstance(item, dict):
+            skipped_warnings.append(f"Item {idx} skipped: invalid format.")
+            continue
+        code = str(item.get("action_code") or "").strip().upper()
+        params = dict(item.get("params") or {})
+        if not code or code == "BATCH" or code not in ACTIONS:
+            skipped_warnings.append(
+                f"Item {idx} skipped: missing valid action_code (each item must be {{'action_code': 'ACT-XX', 'params': {{...}}}})."
+            )
+            continue
+        spec = ACTIONS[code]
+        prep = spec.prepare(conn, clock, params)
+        if prep["status"] != "ready":
+            skipped_warnings.append(f"{prep.get('reason', 'Could not prepare this item.')}")
+            continue
+
+        pl = prep["payload"]
+        # Prevent intra-batch dock clashes for ACT-11 / ACT-24
+        if code in ("ACT-11", "ACT-24") and pl.get("dock_id") and pl.get("start_at") and pl.get("end_at"):
+            d_id, s_at, e_at = pl["dock_id"], pl["start_at"], pl["end_at"]
+            clash_in_batch = any(rd == d_id and rs < e_at and re > s_at for rd, rs, re in reserved_windows)
+            if clash_in_batch:
+                skipped_warnings.append(f"Item {idx} skipped: dock window overlaps another action in this preview.")
+                continue
+            reserved_windows.append((d_id, s_at, e_at))
+
+        valid_entries.append({
+            "action_code": code,
+            "payload": pl,
+            "validated": prep["validated"],
+            "summary": prep["summary"],
+            "effects": prep.get("effects", []),
+            "warnings": prep.get("warnings", []),
+        })
+        summaries.append(f"{len(valid_entries)}. {prep['summary']}")
+        for ef in prep.get("effects", []):
+            if ef not in effects:
+                effects.append(ef)
+        for w in prep.get("warnings", []):
+            skipped_warnings.append(w)
+
+    if not valid_entries:
+        reason = "; ".join(skipped_warnings) or "No valid actions could be prepared."
+        return _invalid(reason)
+
+    payload = {
+        "actions": [{"action_code": e["action_code"], "params": e["payload"]} for e in valid_entries],
+    }
+    validated = {
+        "entries": valid_entries,
+    }
+    summary = f"Combined approval for {len(valid_entries)} action(s):\n" + "\n".join(summaries)
+    return _ready(payload, validated, summary, effects, skipped_warnings)
+
+
+def _exec_batch(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -> tuple[str, dict]:
+    entries = v["entries"]
+    refs: list[str] = []
+    details: list[dict[str, Any]] = []
+    for entry in entries:
+        code = entry["action_code"]
+        spec = ACTIONS[code]
+        ref, det = spec.execute(conn, clock, corr_id, entry["validated"])
+        refs.append(ref)
+        details.append({"action_code": code, "result_ref": ref, "detail": det})
+    return ",".join(refs), {"count": len(refs), "items": details}
+
+
 ACTIONS: dict[str, ActionSpec] = {
     "ACT-11": ActionSpec("ACT-11", _prep_act11, _exec_act11),
     "ACT-12": ActionSpec("ACT-12", _prep_act12, _exec_act12),
@@ -2069,4 +2308,5 @@ ACTIONS: dict[str, ActionSpec] = {
     "ACT-29": ActionSpec("ACT-29", _prep_act29, _exec_act29),
     "ACT-30": ActionSpec("ACT-30", _prep_act30, _exec_act30),
     "EXT-01": ActionSpec("EXT-01", _prep_ext01, _exec_ext01),
+    "BATCH": ActionSpec("BATCH", _prep_batch, _exec_batch),
 }
