@@ -134,3 +134,27 @@ def test_staff_resolution_ravi_ambiguity_and_fefo_order(conn, clock):
     assert ghee_batches_by_name["status"] == "ok" and ghee_batches_by_name["records"][0]["sku_id"] == "SKU-1019"
     assert lookup_records(conn, clock, "staff", "Ravi")["count"] >= 1
     assert lookup_records(conn, clock, "sku", "NONEXISTENT_XYZ")["status"] == "empty"
+
+
+def test_lookup_records_bin_zone_and_sku_filters(conn, clock):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+
+    # Filtering by zone name or zone code finds all bins in that zone without 25-row truncation
+    rsv_b = lookup_records(conn, clock, "bin", filters={"zone_code": "Reserve Zone B"})
+    assert rsv_b["status"] == "ok" and rsv_b["count"] == 20
+    assert all(r["zone_code"] == "RSV-B" for r in rsv_b["records"])
+
+    # ref_id fallback for zone name/code also works
+    rsv_b_ref = lookup_records(conn, clock, "bin", ref_id="RSV-B")
+    assert rsv_b_ref["status"] == "ok" and rsv_b_ref["count"] == 20
+
+    # Filtering by sku_id + zone_code finds Cough Syrup in RSV-B-06 and RSV-B-11
+    syrup_bins = lookup_records(conn, clock, "bin", filters={"zone_code": "RSV-B", "sku_id": "Cough Syrup"})
+    assert syrup_bins["status"] == "ok"
+    found_ids = {r["bin_id"] for r in syrup_bins["records"]}
+    assert {"RSV-B-06", "RSV-B-11"}.issubset(found_ids)
+
+    # Empty bins in Reserve Zone A
+    empty_a = lookup_records(conn, clock, "bin", filters={"zone_code": "RSV-A", "empty_only": True})
+    assert empty_a["status"] == "ok"
+    assert all(r["zone_code"] == "RSV-A" and r["units"] == 0 for r in empty_a["records"])

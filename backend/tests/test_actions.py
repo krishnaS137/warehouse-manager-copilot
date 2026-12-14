@@ -345,3 +345,37 @@ def test_default_due_evening_clamping_and_batch_replenishment_ac12(conn, clock):
     notices = conn.execute("SELECT * FROM task_outbox WHERE correlation_id='corr-b1' AND msg_kind='ASSIGNEE_NOTICE'").fetchall()
     assert len(notices) == 1
     assert "4 REPLENISH tasks" in notices[0]["subject"]
+
+
+def test_act20_zone_name_and_backup_warehouse_resolution(conn, clock):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+
+    # Zone-to-zone transfer using friendly zone names auto-resolves valid source & target bins
+    prep = prepare_preview(
+        conn,
+        clock,
+        "conv-zone-trf",
+        "corr-zt1",
+        "ACT-20",
+        {"sku_id": "Hand Sanitiser 100 ml", "qty": 100, "source": "Reserve Zone B", "target": "Reserve Zone A"},
+    )
+    assert prep["status"] == "ready", prep
+    payload = prep["preview"]["payload"]
+    assert payload["transfer_type"] == "BIN_TO_BIN"
+    assert payload["from_loc"].startswith("RSV-B-")
+    assert payload["to_loc"].startswith("RSV-A-")
+
+    # 'backup warehouse' normalizes to WH-02 and resolves target zone 'Reserve Zone A'
+    prep_wh2 = prepare_preview(
+        conn,
+        clock,
+        "conv-wh2-trf",
+        "corr-zt2",
+        "ACT-20",
+        {"sku_id": "Floor Cleaner 1 L", "qty": 20, "source": "backup warehouse", "target": "Reserve Zone A"},
+    )
+    assert prep_wh2["status"] == "ready", prep_wh2
+    p2 = prep_wh2["preview"]["payload"]
+    assert p2["transfer_type"] == "FROM_WH02"
+    assert p2["from_loc"] == "WH-02"
+    assert p2["to_loc"].startswith("RSV-A-")

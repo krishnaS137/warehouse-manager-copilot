@@ -1160,8 +1160,47 @@ def ins_10_operational_priorities(conn: sqlite3.Connection, clock: Clock) -> dic
     )
 
 
+def _resolve_zone_code(conn: sqlite3.Connection, value: str) -> str | None:
+    needle = value.strip()
+    if not needle:
+        return None
+    row = conn.execute(
+        "SELECT zone_code FROM wms_zone WHERE UPPER(zone_code)=UPPER(?) OR LOWER(name)=LOWER(?)",
+        (needle, needle),
+    ).fetchone()
+    if row:
+        return row["zone_code"]
+    row = conn.execute(
+        "SELECT zone_code FROM wms_zone WHERE LOWER(name) LIKE ? ORDER BY zone_code ASC LIMIT 1",
+        (f"%{needle.lower()}%",),
+    ).fetchone()
+    return row["zone_code"] if row else None
+
+
+def _resolve_sku_id_for_lookup(conn: sqlite3.Connection, value: str) -> str | None:
+    needle = value.strip()
+    if not needle:
+        return None
+    row = conn.execute(
+        "SELECT sku_id FROM wms_sku WHERE UPPER(sku_id)=UPPER(?) OR LOWER(name)=LOWER(?)",
+        (needle, needle),
+    ).fetchone()
+    if row:
+        return row["sku_id"]
+    row = conn.execute(
+        "SELECT sku_id FROM wms_sku WHERE LOWER(name) LIKE ? ORDER BY sku_id ASC LIMIT 1",
+        (f"%{needle.lower()}%",),
+    ).fetchone()
+    return row["sku_id"] if row else None
+
+
 def lookup_records(
-    conn: sqlite3.Connection, clock: Clock, entity_type: str, ref_id: str | None = None, limit: int = 25
+    conn: sqlite3.Connection,
+    clock: Clock,
+    entity_type: str,
+    ref_id: str | None = None,
+    limit: int = 25,
+    filters: dict | None = None,
 ) -> dict:
     """Safe allowlisted read-only lookup for agents to inspect any business entity or log."""
     apply_clock(conn, clock)
@@ -1169,7 +1208,15 @@ def lookup_records(
         "staff": ("SELECT s.staff_id, s.full_name, s.shift_code, s.weekly_off_dow, s.active, r.status AS today_roster "
                   "FROM hr_staff s LEFT JOIN hr_roster r ON r.staff_id=s.staff_id AND r.work_date=? ", "s.staff_id", True),
         "sku": ("SELECT * FROM v_sku_stock ", "sku_id", False),
-        "bin": ("SELECT * FROM v_bin_load ", "bin_id", False),
+        "bin": (
+            "SELECT l.*, COALESCE(("
+            "SELECT GROUP_CONCAT(DISTINCT bt.sku_id || ' (' || sk.name || '): ' || st.qty) "
+            "FROM wms_stock st JOIN wms_batch bt ON bt.batch_id=st.batch_id "
+            "JOIN wms_sku sk ON sk.sku_id=bt.sku_id WHERE st.bin_id=l.bin_id AND st.qty>0"
+            "), '') AS contents FROM v_bin_load l ",
+            "l.bin_id",
+            False,
+        ),
         "dock": ("SELECT * FROM tms_dock ", "dock_id", False),
         "equipment": ("SELECT * FROM wms_equipment ", "equipment_id", False),
         "contact": ("SELECT * FROM tms_contact ", "contact_id", False),
@@ -1199,18 +1246,69 @@ def lookup_records(
     base_sql, id_col, needs_date = queries[key]
     params: list = [clock.business_date()] if needs_date else []
     row_limit = max(1, min(int(limit), 100))
+    where_clauses: list[str] = []
+    flt = {k: v for k, v in (filters or {}).items() if v is not None and v != ""}
+
     if ref_id:
-        base_sql += f"WHERE {id_col}=? "
+        where_clauses.append(f"{id_col}=?")
         params.append(ref_id)
-    base_sql += f"ORDER BY {id_col} DESC LIMIT ?"
+
+    if key == "bin":
+        if flt.get("zone_code"):
+            z_code = _resolve_zone_code(conn, str(flt["zone_code"]))
+            if not z_code:
+                return {"status": "empty", "entity_type": key, "count": 0, "records": []}
+            where_clauses.append("l.zone_code=?")
+            params.append(z_code)
+            row_limit = max(row_limit, 50)
+        if flt.get("sku_id"):
+            s_id = _resolve_sku_id_for_lookup(conn, str(flt["sku_id"]))
+            if not s_id:
+                return {"status": "empty", "entity_type": key, "count": 0, "records": []}
+            where_clauses.append(
+                "(l.home_sku_id=? OR EXISTS ("
+                "SELECT 1 FROM wms_stock st JOIN wms_batch bt ON bt.batch_id=st.batch_id "
+                "WHERE st.bin_id=l.bin_id AND st.qty>0 AND bt.sku_id=?))"
+            )
+            params.extend([s_id, s_id])
+            row_limit = max(row_limit, 50)
+        if flt.get("empty_only") is True:
+            where_clauses.append("l.units=0")
+            row_limit = max(row_limit, 50)
+    else:
+        if flt.get("sku_id") and key in {"batch", "transfer", "adjustment", "disposal", "count", "return"}:
+            s_id = _resolve_sku_id_for_lookup(conn, str(flt["sku_id"]))
+            if not s_id:
+                return {"status": "empty", "entity_type": key, "count": 0, "records": []}
+            where_clauses.append("sku_id=?")
+            params.append(s_id)
+        if flt.get("status") and key in {"order", "delivery", "task", "ticket", "transfer", "adjustment", "disposal", "count", "coverage"}:
+            where_clauses.append("status=?")
+            params.append(str(flt["status"]).strip().upper())
+
+    sql = base_sql
+    if where_clauses:
+        sql += "WHERE " + " AND ".join(where_clauses) + " "
+    order_dir = "ASC" if key == "bin" and flt else "DESC"
+    sql += f"ORDER BY {id_col} {order_dir} LIMIT ?"
     params.append(row_limit)
-    rows = [dict(r) for r in conn.execute(base_sql, params).fetchall()]
+    rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
 
     # Fuzzy / cross-key fallback when exact ID match returns nothing for common search entities
-    if ref_id and not rows:
+    if ref_id and not rows and not flt:
         needle = ref_id.strip()
         like_pat = f"%{needle.lower()}%"
-        if key == "sku":
+        if key == "bin":
+            z_code = _resolve_zone_code(conn, needle)
+            if z_code:
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        base_sql + "WHERE l.zone_code=? ORDER BY l.bin_id ASC LIMIT ?",
+                        (z_code, max(row_limit, 50)),
+                    ).fetchall()
+                ]
+        elif key == "sku":
             rows = [
                 dict(r)
                 for r in conn.execute(

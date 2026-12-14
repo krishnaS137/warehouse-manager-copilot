@@ -164,10 +164,19 @@ def build_toolsets(
         return _run_insight("ins_10", lambda: ins_10_operational_priorities(conn, clock), {})
 
     @tool
-    def tool_lookup_records(entity_type: str, ref_id: Optional[str] = None, limit: int = 25) -> str:
-        """Read-only lookup (supports exact IDs, name/SKU search for sku/batch/staff/contact, or omit ref_id to list recent records). Entity types: staff, sku, bin, dock, equipment, contact, delivery, appointment, order, dispatch_slot, handover, task, ticket, count, discrepancy, adjustment, disposal, transfer, coverage, return, batch, history, outbox, audit."""
-        res = lookup_records(conn, clock, entity_type, ref_id, limit)
-        _audit_tool("lookup_records", {"entity_type": entity_type, "ref_id": ref_id}, res.get("status", "ok"))
+    def tool_lookup_records(
+        entity_type: str,
+        ref_id: Optional[str] = None,
+        zone_code: Optional[str] = None,
+        sku_id: Optional[str] = None,
+        status: Optional[str] = None,
+        empty_only: Optional[bool] = None,
+        limit: int = 25,
+    ) -> str:
+        """Read-only lookup with SQL filtering before LIMIT. Supports exact IDs, name/SKU search for sku/batch/staff/contact, and zone_code/sku_id/empty_only filters for bin (e.g. zone_code='RSV-B' or 'Reserve Zone B', sku_id='SKU-1022' or 'Cough Syrup', empty_only=True), plus status/sku_id filters for orders/tasks/transfers/batches. Entity types: staff, sku, bin, dock, equipment, contact, delivery, appointment, order, dispatch_slot, handover, task, ticket, count, discrepancy, adjustment, disposal, transfer, coverage, return, batch, history, outbox, audit."""
+        filters = {k: v for k, v in {"zone_code": zone_code, "sku_id": sku_id, "status": status, "empty_only": empty_only}.items() if v is not None}
+        res = lookup_records(conn, clock, entity_type, ref_id, limit, filters=filters or None)
+        _audit_tool("lookup_records", {"entity_type": entity_type, "ref_id": ref_id, **filters}, res.get("status", "ok"))
         return json.dumps(res)
 
     @tool
