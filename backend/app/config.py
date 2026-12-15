@@ -13,6 +13,7 @@ class Settings:
     gemini_model: str
     groq_api_key: str
     groq_model: str
+    checkpoint_path: str
 
 
 def load_settings() -> Settings:
@@ -23,7 +24,8 @@ def load_settings() -> Settings:
         timezone=env("TIMEZONE", "Asia/Kolkata"),
         clock_override=env("CLOCK_OVERRIDE", ""),
         gemini_api_key=env("GEMINI_API_KEY", ""),
-        gemini_model=env("GEMINI_MODEL", ""),
+        gemini_model=env("GEMINI_MODEL") or "gemini-3.8-flash",
         groq_api_key=env("GROQ_API_KEY", ""),
-        groq_model=env("GROQ_MODEL", ""),
+        groq_model=env("GROQ_MODEL") or "llama-3.3-70b-versatile",
+        checkpoint_path=env("CHECKPOINT_PATH", "checkpoints.db"),
     )

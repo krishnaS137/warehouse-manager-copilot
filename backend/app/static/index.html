@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warehouse Manager Copilot</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --mute:#667085; --line:#e3e7ee; --brand:#0b5fff; --ok:#0a7d33; --warn:#9a5b00; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12161c; --card:#1a2029; --ink:#e8ecf2; --mute:#98a2b3; --line:#2a323f; --brand:#6ea0ff; --ok:#4cc27a; --warn:#f0b24a; --bad:#ff7b72; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:12px 16px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; }
+  header .mute { margin-left:auto; }
+  nav { display:flex; gap:4px; padding:8px 16px 0; flex-wrap:wrap; }
+  nav button { background:none; border:1px solid transparent; border-bottom:none; padding:8px 14px; border-radius:8px 8px 0 0; color:var(--mute); cursor:pointer; font:inherit; }
+  nav button.on { background:var(--card); border-color:var(--line); color:var(--ink); font-weight:600; }
+  main { max-width:900px; margin:0 auto; padding:0 16px 24px; }
+  section { display:none; background:var(--card); border:1px solid var(--line); border-radius:0 8px 8px 8px; padding:16px; }
+  section.on { display:block; }
+  .mute { color:var(--mute); font-size:13px; }
+  #log { display:flex; flex-direction:column; gap:10px; min-height:260px; max-height:55vh; overflow:auto; padding:4px; }
+  .msg { max-width:85%; padding:9px 12px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; }
+  .msg.MANAGER { align-self:flex-end; background:var(--brand); color:#fff; }
+  .msg.COPILOT { align-self:flex-start; background:var(--bg); border:1px solid var(--line); }
+  form.send { display:flex; gap:8px; margin-top:12px; }
+  input, select, textarea { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); }
+  form.send input { flex:1; }
+  button.btn { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+  button.danger { color:var(--bad); }
+  button:disabled { opacity:.5; cursor:default; }
+  .preview { margin-top:12px; border:2px solid var(--brand); border-radius:10px; padding:12px; background:var(--card); }
+  .preview h3 { margin:0 0 8px; font-size:15px; }
+  .preview .tag { font-size:12px; color:var(--brand); font-weight:600; letter-spacing:.04em; }
+  table { border-collapse:collapse; width:100%; }
+  td, th { text-align:left; vertical-align:top; padding:5px 8px; border-bottom:1px solid var(--line); font-size:14px; }
+  th { color:var(--mute); font-weight:600; }
+  td.k { color:var(--mute); width:32%; }
+  .warn { color:var(--warn); margin:6px 0 0; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .note { margin-top:8px; padding:8px 10px; border-radius:8px; background:var(--bg); border:1px solid var(--line); }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  details { margin-top:8px; } summary { cursor:pointer; color:var(--mute); font-size:13px; }
+  .item { border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:10px; }
+  .item h4 { margin:0 0 4px; font-size:15px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  .row label { display:flex; flex-direction:column; font-size:12px; color:var(--mute); gap:2px; }
+  pre { white-space:pre-wrap; word-wrap:break-word; background:var(--bg); padding:8px; border-radius:8px; font-size:12px; margin:6px 0 0; }
+  a.ref { color:var(--brand); cursor:pointer; text-decoration:underline; }
+  @media (max-width:560px) { .msg { max-width:95%; } td.k { width:40%; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Warehouse Manager Copilot</h1>
+  <span class="mute" id="asof"></span>
+  <button class="btn" id="newchat">New conversation</button>
+</header>
+<main>
+  <nav id="tabs"></nav>
+
+  <section id="t-chat" class="on">
+    <div id="log"></div>
+    <div id="slot"></div>
+    <form class="send" id="form">
+      <input id="text" autocomplete="off" placeholder="Ask about the warehouse, or ask me to do something" maxlength="2000">
+      <button class="btn primary" id="go">Send</button>
+    </form>
+    <p class="mute">Nothing is saved until you press Approve on a preview.</p>
+  </section>
+
+  <section id="t-recs"><div id="recs"></div></section>
+  <section id="t-records"><div id="created"></div><div id="recbox"></div></section>
+  <section id="t-outbox"><div id="outbox"></div></section>
+  <section id="t-audit"><div id="audit"></div></section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null) n.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return n;
+}
+function put(node, ...kids) { node.replaceChildren(...kids.flat().filter(Boolean)); }
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  if (!r.ok) throw new Error('Request failed (' + r.status + ')');
+  return r.json();
+}
+let cid = null;
+try { cid = localStorage.getItem('cid'); } catch (e) {}
+if (!cid) { cid = 'CNV-' + Date.now().toString(36); try { localStorage.setItem('cid', cid); } catch (e) {} }
+
+// ---------- tabs
+const TABS = [['chat', 'Chat'], ['recs', 'Recommendations'], ['records', 'Created records'], ['outbox', 'Outbox'], ['audit', 'Audit']];
+function show(name) {
+  for (const [k] of TABS) { $('t-' + k).classList.toggle('on', k === name); }
+  [...$('tabs').children].forEach((b, i) => b.classList.toggle('on', TABS[i][0] === name));
+  ({ recs: loadRecs, records: loadCreated, outbox: loadOutbox, audit: loadAudit })[name]?.();
+}
+TABS.forEach(([k, label]) => $('tabs').append(el('button', { onclick: () => show(k) }, label)));
+
+// ---------- chat
+function bubble(role, text) { const b = el('div', { class: 'msg ' + role }, text); $('log').append(b); $('log').scrollTop = 1e9; }
+
+function table(rows) {
+  return el('table', {}, rows.map(([k, v]) => el('tr', {}, el('td', { class: 'k' }, k), el('td', {}, v))));
+}
+
+function resultsView(results) {
+  return (results || []).map((r) => {
+    const cols = r.items.length ? Object.keys(r.items[0]).filter((k) => typeof r.items[0][k] !== 'object').slice(0, 7) : [];
+    return el('details', {}, el('summary', {}, `${r.capability}: ${r.items.length} item(s), as of ${r.as_of}`),
+      el('p', { class: 'mute' }, 'Rule: ' + r.rule),
+      cols.length ? el('table', {}, el('tr', {}, cols.map((c) => el('th', {}, c))), r.items.slice(0, 15).map((i) => el('tr', {}, cols.map((c) => el('td', {}, i[c] ?? ''))))) : null);
+  });
+}
+
+function previewView(card, onDone) {
+  const edits = {};
+  const box = el('div', { class: 'preview' }, el('div', { class: 'tag' }, 'PREVIEW, NOT SAVED YET: ' + card.preview_id), el('h3', {}, card.title), table(card.lines));
+  (card.warnings || []).forEach((w) => box.append(el('div', { class: 'warn' }, 'Warning: ' + w)));
+  const form = el('div', { class: 'row', style: 'display:none' });
+  Object.entries(card.inputs || {}).forEach(([k, v]) => {
+    form.append(el('label', {}, k, el('input', { value: v, oninput: (e) => { edits[k] = e.target.value; } })));
+  });
+  const send = async (decision, changes) => {
+    box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try { onDone(await api('/api/decide', { conversation_id: cid, preview_id: card.preview_id, decision, content_hash: card.content_hash, changes })); }
+    catch (e) { bubble('COPILOT', e.message); box.querySelectorAll('button').forEach((b) => { b.disabled = false; }); }
+  };
+  const apply = el('button', { class: 'btn', onclick: () => send('edit', edits) }, 'Apply changes');
+  form.append(apply);
+  box.append(form, el('div', { class: 'bar' },
+    el('button', { class: 'btn primary', onclick: () => send('approve') }, 'Approve'),
+    Object.keys(card.inputs || {}).length ? el('button', { class: 'btn', onclick: () => { form.style.display = form.style.display === 'none' ? 'flex' : 'none'; } }, 'Edit') : null,
+    el('button', { class: 'btn danger', onclick: () => send('reject') }, 'Reject')));
+  return box;
+}
+
+function render(out) {
+  $('slot').replaceChildren();
+  if (out.reply) bubble('COPILOT', out.reply);
+  (out.results || []).length && $('slot').append(...resultsView(out.results));
+  if (out.preview) $('slot').append(previewView(out.preview, render));
+  $('go').disabled = false;
+  $('text').focus();
+}
+
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text) return;
+  $('text').value = ''; $('go').disabled = true; bubble('MANAGER', text); $('slot').replaceChildren(el('p', { class: 'mute' }, 'Working on it...'));
+  try { render(await api('/api/chat', { conversation_id: cid, message: text })); }
+  catch (err) { $('slot').replaceChildren(); bubble('COPILOT', err.message); $('go').disabled = false; }
+});
+
+$('newchat').addEventListener('click', () => {
+  cid = 'CNV-' + Date.now().toString(36); try { localStorage.setItem('cid', cid); } catch (e) {}
+  $('log').replaceChildren(); $('slot').replaceChildren(); show('chat');
+});
+
+// ---------- recommendations (code only, no model)
+function field(key, hint) {
+  if (Array.isArray(hint) && hint.length) {
+    const opts = hint.map((h) => {
+      if (typeof h === 'string') return [h, h];
+      const idKey = Object.keys(h).find((k) => k === key) || Object.keys(h).find((k) => k.endsWith('_id') || k === 'ref') || Object.keys(h)[0];
+      return [h[idKey], Object.values(h).join(' | ')];
+    });
+    return el('select', { 'data-key': key }, el('option', { value: '' }, 'choose...'), opts.map(([v, label]) => el('option', { value: v }, label)));
+  }
+  return el('input', { 'data-key': key, placeholder: typeof hint === 'string' ? hint : '' });
+}
+
+function recCard(rec, host) {
+  const result = el('div');
+  const run = async (extra) => {
+    const out = await api('/api/recommendations/preview', { conversation_id: cid, action_code: rec.action_code, inputs: rec.inputs, extra });
+    result.replaceChildren();
+    if (out.state === 'waiting_approval' && out.preview) {
+      result.append(el('p', { class: 'mute' }, out.message), previewView(out.preview, (d) => { put(result, el('div', { class: 'note' }, d.reply)); if (d.preview) result.append(previewView(d.preview, () => {})); loadCreated(); }));
+    } else if (out.state === 'needs_input') {
+      const form = el('div', { class: 'row' });
+      Object.entries(out.missing).forEach(([k, hint]) => form.append(el('label', {}, k, field(k, hint))));
+      form.append(el('button', { class: 'btn primary', onclick: () => {
+        const ex = {};
+        form.querySelectorAll('[data-key]').forEach((f) => { if (f.value) ex[f.dataset.key] = f.dataset.key === 'task_ids' ? f.value.split(',').map((s) => s.trim()) : f.value; });
+        run(ex);
+      } }, 'Prepare preview'));
+      result.append(el('p', { class: 'mute' }, out.message), form);
+    } else {
+      result.append(el('div', { class: 'note bad' }, out.message));
+    }
+  };
+  return el('div', { class: 'item' }, el('h4', {}, rec.reason), el('div', { class: 'mute' }, rec.action_code + ': ' + rec.action),
+    el('div', { class: 'row' }, el('button', { class: 'btn primary', onclick: () => run({}) }, 'Prepare preview')), result);
+}
+
+async function loadRecs() {
+  const d = await api('/api/recommendations');
+  put($('recs'), el('p', { class: 'mute' }, 'Top priorities as of ' + d.as_of + '. Each button only prepares a preview; you still decide.'),
+    d.items.length ? d.items.map((r) => recCard(r)) : el('p', {}, 'Nothing needs action right now.'));
+}
+
+// ---------- records, outbox, audit
+async function showRecord(ref) {
+  const d = await api('/api/records/' + encodeURIComponent(ref));
+  put($('recbox'), el('h4', {}, ref), d.error ? el('p', { class: 'bad' }, d.error) : el('pre', {}, JSON.stringify(d.record, null, 2)));
+}
+async function loadCreated() {
+  const d = await api('/api/created');
+  put($('created'), el('p', { class: 'mute' }, 'Records created through approved previews. Click a reference to read it back from the database.'),
+    d.items.length ? el('table', {}, el('tr', {}, ['Reference', 'Action', 'When (UTC)'].map((h) => el('th', {}, h))),
+      d.items.map((i) => el('tr', {}, el('td', {}, el('a', { class: 'ref', onclick: () => showRecord(i.ref) }, i.ref)), el('td', {}, i.action_code), el('td', {}, i.decided_at)))) : el('p', {}, 'Nothing has been approved yet.'));
+}
+async function loadOutbox() {
+  const d = await api('/api/outbox');
+  put($('outbox'), el('p', { class: 'mute' }, 'Mock outbox: nothing here was sent outside this app.'),
+    d.items.map((m) => el('details', {}, el('summary', {}, `${m.msg_id} | ${m.msg_kind} | to ${m.recipient_id} | ${m.subject}`), el('pre', {}, m.body))));
+}
+async function loadAudit() {
+  const d = await api('/api/audit');
+  put($('audit'), el('table', {}, el('tr', {}, ['Time (UTC)', 'Actor', 'Event', 'Reference'].map((h) => el('th', {}, h))),
+    d.items.map((a) => el('tr', { title: a.detail_json || '' }, el('td', {}, a.ts), el('td', {}, a.actor), el('td', {}, a.event_type), el('td', {}, a.entity_ref || '')))));
+}
+
+// ---------- start
+(async () => {
+  show('chat');
+  try { $('asof').textContent = 'Now: ' + (await api('/api/health')).now; } catch (e) {}
+  try {
+    const s = await api('/api/state?conversation_id=' + encodeURIComponent(cid));
+    s.turns.forEach((t) => bubble(t.role, t.text));
+    if (s.preview) $('slot').append(previewView(s.preview, render));
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>
