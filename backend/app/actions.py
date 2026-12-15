@@ -1134,6 +1134,26 @@ def _exec_act19(conn: sqlite3.Connection, clock: Clock, corr_id: str, v: dict) -
 
 # --- ACT-20 Stock Transfer Request (D6 / D30) --------------------------------
 
+def _normalize_wh_or_zone_loc(conn: sqlite3.Connection, loc: str) -> tuple[str, str | None]:
+    """Normalize 'backup warehouse' -> 'WH-02', or resolve a WH-01 zone name/code if loc is not a bin_id."""
+    s = loc.strip()
+    low = s.lower()
+    if low in ("wh-02", "wh02", "wh 02", "backup warehouse", "backup"):
+        return "WH-02", None
+    if conn.execute("SELECT 1 FROM wms_bin WHERE bin_id=?", (s,)).fetchone():
+        return s, None
+    z = conn.execute(
+        "SELECT zone_code FROM wms_zone WHERE wh_id='WH-01' AND (UPPER(zone_code)=UPPER(?) OR LOWER(name)=LOWER(?))",
+        (s, s),
+    ).fetchone()
+    if not z:
+        z = conn.execute(
+            "SELECT zone_code FROM wms_zone WHERE wh_id='WH-01' AND LOWER(name) LIKE ? ORDER BY zone_code ASC LIMIT 1",
+            (f"%{low}%",),
+        ).fetchone()
+    return (s, z["zone_code"]) if z else (s, None)
+
+
 def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     src_val = p.get("source") or p.get("from_loc") or p.get("source_bin_id")
     dst_val = p.get("target") or p.get("to_loc") or p.get("target_bin_id") or p.get("pick_bin_id")
@@ -1149,7 +1169,88 @@ def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     if qty <= 0:
         return _invalid("Transfer quantity must be positive.")
 
-    src, dst = str(p["from_loc"]).strip(), str(p["to_loc"]).strip()
+    src, src_zone = _normalize_wh_or_zone_loc(conn, str(p["from_loc"]))
+    dst, dst_zone = _normalize_wh_or_zone_loc(conn, str(p["to_loc"]))
+    batch_id = p.get("batch_id")
+
+    reserved_src_used: dict[tuple[str, str], int] = p.get("_reserved_src_used") or {}
+    reserved_dst_sku: dict[str, str] = p.get("_reserved_dst_sku") or {}
+    reserved_dst_used: dict[str, int] = p.get("_reserved_dst_used") or {}
+    reserved_trf_triples: set[tuple[str, str, str]] = p.get("_reserved_trf_triples") or set()
+
+    if src_zone:
+        zone_bins = {
+            r["bin_id"]
+            for r in conn.execute("SELECT bin_id FROM wms_bin WHERE zone_code=? AND active=1", (src_zone,)).fetchall()
+        }
+        cand_rows = []
+        avail_rows = []
+        for r in eligible_stock_rows(conn, sku_row["sku_id"]):
+            if r["bin_id"] not in zone_bins or (batch_id and r["batch_id"] != batch_id):
+                continue
+            rem = int(r["free_qty"]) - reserved_src_used.get((r["bin_id"], r["batch_id"]), 0)
+            if rem > 0:
+                avail_rows.append((r["bin_id"], r["batch_id"], rem))
+            if rem >= qty:
+                cand_rows.append(r)
+        if not cand_rows:
+            total_free = sum(q for _, _, q in avail_rows)
+            avail_txt = ", ".join(f"{b}: {q}" for b, _, q in avail_rows[:5]) or "none"
+            if total_free < qty:
+                return _invalid(
+                    f"Zone {src_zone} only has {total_free} free usable units of {sku_row['name']} (requested {qty}; available per bin: {avail_txt})."
+                )
+            return _invalid(
+                f"Zone {src_zone} does not have a single bin/batch with {qty} free usable units of {sku_row['name']} (total free: {total_free}; per bin: {avail_txt})."
+            )
+        src = cand_rows[0]["bin_id"]
+        if not batch_id:
+            batch_id = cand_rows[0]["batch_id"]
+
+    if dst_zone:
+        z_bins = conn.execute(
+            "SELECT l.bin_id, l.home_sku_id, l.units, l.free_units, z.zone_type "
+            "FROM v_bin_load l JOIN wms_zone z ON z.zone_code=l.zone_code "
+            "WHERE l.zone_code=? AND z.zone_type IN ('PICK','RESERVE') "
+            "ORDER BY l.bin_id ASC",
+            (dst_zone,),
+        ).fetchall()
+        if not z_bins:
+            return _invalid(f"Destination zone {dst_zone} has no sellable PICK/RESERVE bins.")
+        chosen_dst = None
+        for b in z_bins:
+            rem_dst = int(b["free_units"]) - reserved_dst_used.get(b["bin_id"], 0)
+            claimed_sku = reserved_dst_sku.get(b["bin_id"])
+            if b["bin_id"] == src or rem_dst < qty or (claimed_sku and claimed_sku != sku_row["sku_id"]):
+                continue
+            if (src, b["bin_id"], sku_row["sku_id"]) in reserved_trf_triples:
+                continue
+            if b["home_sku_id"] and b["home_sku_id"] != sku_row["sku_id"]:
+                continue
+            same_sku = conn.execute(
+                "SELECT 1 FROM wms_stock s JOIN wms_batch bt ON bt.batch_id=s.batch_id "
+                "WHERE s.bin_id=? AND s.qty>0 AND bt.sku_id=?",
+                (b["bin_id"], sku_row["sku_id"]),
+            ).fetchone()
+            if same_sku or b["home_sku_id"] == sku_row["sku_id"] or claimed_sku == sku_row["sku_id"]:
+                chosen_dst = b["bin_id"]
+                break
+        if not chosen_dst:
+            for b in z_bins:
+                rem_dst = int(b["free_units"]) - reserved_dst_used.get(b["bin_id"], 0)
+                claimed_sku = reserved_dst_sku.get(b["bin_id"])
+                if b["bin_id"] == src or rem_dst < qty or b["units"] != 0 or claimed_sku:
+                    continue
+                if (src, b["bin_id"], sku_row["sku_id"]) in reserved_trf_triples:
+                    continue
+                if b["home_sku_id"] and b["home_sku_id"] != sku_row["sku_id"]:
+                    continue
+                chosen_dst = b["bin_id"]
+                break
+        if not chosen_dst:
+            return _invalid(f"No compatible bin in {dst_zone} has {qty} free capacity for {sku_row['name']}.")
+        dst = chosen_dst
+
     if src == dst:
         return _invalid("Source and destination must differ.")
     if src != "WH-02" and dst != "WH-02":
@@ -1183,14 +1284,13 @@ def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         other = conn.execute("SELECT 1 FROM wms_stock s JOIN wms_batch bt ON bt.batch_id=s.batch_id WHERE s.bin_id=? AND s.qty>0 AND bt.sku_id<>?", (dst, sku_row["sku_id"])).fetchone()
         if other:
             return _invalid(f"Destination {dst} already holds a different SKU.")
-        if bin_free_room(conn, dst) < qty:
-            return _invalid(f"Destination {dst} lacks {qty} free capacity (has {bin_free_room(conn, dst)}).")
+        if bin_free_room(conn, dst) - reserved_dst_used.get(dst, 0) < qty:
+            return _invalid(f"Destination {dst} lacks {qty} free capacity (has {bin_free_room(conn, dst) - reserved_dst_used.get(dst, 0)}).")
 
     dup = conn.execute("SELECT trf_id FROM wms_transfer_request WHERE from_loc=? AND to_loc=? AND sku_id=? AND status='PENDING'", (src, dst, sku_row["sku_id"])).fetchone()
     if dup:
         return _conflict(f"Pending transfer {dup['trf_id']} already exists for {sku_row['sku_id']} ({src} -> {dst}).", existing_ref=dup["trf_id"])
 
-    batch_id = p.get("batch_id")
     if trf_type == "FROM_WH02":
         _, wh2_out = get_committed_outgoing(conn)
         w2_qty = int(conn.execute("SELECT COALESCE(qty,0) FROM wms_wh2_stock WHERE sku_id=?", (sku_row["sku_id"],)).fetchone()[0]) - wh2_out.get(sku_row["sku_id"], 0)
@@ -1198,12 +1298,17 @@ def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
             return _invalid(f"WH-02 only has {w2_qty} free units of {sku_row['sku_id']}.")
         batch_id = None
     else:
-        rows = [r for r in eligible_stock_rows(conn, sku_row["sku_id"]) if r["bin_id"] == src and (not batch_id or r["batch_id"] == batch_id)]
-        if not rows or sum(r["free_qty"] for r in rows) < qty:
+        rows = [
+            {**r, "rem_qty": int(r["free_qty"]) - reserved_src_used.get((src, r["batch_id"]), 0)}
+            for r in eligible_stock_rows(conn, sku_row["sku_id"])
+            if r["bin_id"] == src and (not batch_id or r["batch_id"] == batch_id)
+        ]
+        rows = [r for r in rows if r["rem_qty"] > 0]
+        if not rows or sum(r["rem_qty"] for r in rows) < qty:
             return _invalid(f"Source {src} lacks {qty} free usable units of {sku_row['sku_id']}.")
         if not batch_id:
-            if rows[0]["free_qty"] < qty:
-                return _invalid(f"Single batch {rows[0]['batch_id']} in {src} only has {rows[0]['free_qty']} free; specify batch_id or split.")
+            if rows[0]["rem_qty"] < qty:
+                return _invalid(f"Single batch {rows[0]['batch_id']} in {src} only has {rows[0]['rem_qty']} free; specify batch_id or split.")
             batch_id = rows[0]["batch_id"]
 
     payload = {"transfer_type": trf_type, "sku_id": sku_row["sku_id"], "batch_id": batch_id, "qty": qty, "from_loc": src, "to_loc": dst}
@@ -2214,8 +2319,55 @@ def _prep_batch(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
     effects: list[str] = []
     summaries: list[str] = []
 
-    # Track dock windows reserved by earlier ACT-11/ACT-24 items in the same batch so they don't clash
+    # Track dock windows reserved by earlier ACT-11/ACT-24 items and source/destination bins reserved by ACT-20 items
     reserved_windows: list[tuple[str, str, str]] = []
+    reserved_src_used: dict[tuple[str, str], int] = {}
+    reserved_dst_sku: dict[str, str] = {}
+    reserved_dst_used: dict[str, int] = {}
+    reserved_trf_triples: set[tuple[str, str, str]] = set()
+
+    def _expand_act20_if_split(params: dict[str, Any]) -> list[dict[str, Any]] | None:
+        src_val = params.get("source") or params.get("from_loc") or params.get("source_bin_id")
+        dst_val = params.get("target") or params.get("to_loc") or params.get("target_bin_id") or params.get("pick_bin_id")
+        sku_val = params.get("sku_id")
+        raw_qty = params.get("qty")
+        if not (src_val and dst_val and sku_val and raw_qty):
+            return None
+        try:
+            need = int(raw_qty)
+        except (TypeError, ValueError):
+            return None
+        if need <= 0:
+            return None
+        sku_row = _resolve_sku(conn, sku_val)
+        _, src_zone = _normalize_wh_or_zone_loc(conn, str(src_val))
+        if not sku_row or not src_zone:
+            return None
+        zone_bins = {
+            r["bin_id"]
+            for r in conn.execute("SELECT bin_id FROM wms_bin WHERE zone_code=? AND active=1", (src_zone,)).fetchall()
+        }
+        chunks: list[dict[str, Any]] = []
+        remaining = need
+        for r in eligible_stock_rows(conn, sku_row["sku_id"]):
+            if r["bin_id"] not in zone_bins:
+                continue
+            avail = int(r["free_qty"]) - reserved_src_used.get((r["bin_id"], r["batch_id"]), 0)
+            if avail <= 0:
+                continue
+            take = min(avail, remaining)
+            chunks.append({
+                **params,
+                "sku_id": sku_row["sku_id"],
+                "batch_id": r["batch_id"],
+                "qty": take,
+                "source": r["bin_id"],
+                "target": dst_val,
+            })
+            remaining -= take
+            if remaining == 0:
+                break
+        return chunks if (chunks and remaining == 0 and len(chunks) > 1) else None
 
     for idx, item in enumerate(raw_actions, start=1):
         if not isinstance(item, dict):
@@ -2228,36 +2380,61 @@ def _prep_batch(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
                 f"Item {idx} skipped: missing valid action_code (each item must be {{'action_code': 'ACT-XX', 'params': {{...}}}})."
             )
             continue
-        spec = ACTIONS[code]
-        prep = spec.prepare(conn, clock, params)
-        if prep["status"] != "ready":
-            skipped_warnings.append(f"{prep.get('reason', 'Could not prepare this item.')}")
-            continue
 
-        pl = prep["payload"]
-        # Prevent intra-batch dock clashes for ACT-11 / ACT-24
-        if code in ("ACT-11", "ACT-24") and pl.get("dock_id") and pl.get("start_at") and pl.get("end_at"):
-            d_id, s_at, e_at = pl["dock_id"], pl["start_at"], pl["end_at"]
-            clash_in_batch = any(rd == d_id and rs < e_at and re > s_at for rd, rs, re in reserved_windows)
-            if clash_in_batch:
-                skipped_warnings.append(f"Item {idx} skipped: dock window overlaps another action in this preview.")
+        expanded = _expand_act20_if_split(params) if code == "ACT-20" else None
+        sub_params_list = expanded if expanded is not None else [params]
+
+        for sub_params in sub_params_list:
+            spec = ACTIONS[code]
+            call_params = (
+                {
+                    **sub_params,
+                    "_reserved_src_used": reserved_src_used,
+                    "_reserved_dst_sku": reserved_dst_sku,
+                    "_reserved_dst_used": reserved_dst_used,
+                    "_reserved_trf_triples": reserved_trf_triples,
+                }
+                if code == "ACT-20"
+                else sub_params
+            )
+            prep = spec.prepare(conn, clock, call_params)
+            if prep["status"] != "ready":
+                skipped_warnings.append(f"{prep.get('reason', 'Could not prepare this item.')}")
                 continue
-            reserved_windows.append((d_id, s_at, e_at))
 
-        valid_entries.append({
-            "action_code": code,
-            "payload": pl,
-            "validated": prep["validated"],
-            "summary": prep["summary"],
-            "effects": prep.get("effects", []),
-            "warnings": prep.get("warnings", []),
-        })
-        summaries.append(f"{len(valid_entries)}. {prep['summary']}")
-        for ef in prep.get("effects", []):
-            if ef not in effects:
-                effects.append(ef)
-        for w in prep.get("warnings", []):
-            skipped_warnings.append(w)
+            pl = prep["payload"]
+            # Prevent intra-batch dock clashes for ACT-11 / ACT-24
+            if code in ("ACT-11", "ACT-24") and pl.get("dock_id") and pl.get("start_at") and pl.get("end_at"):
+                d_id, s_at, e_at = pl["dock_id"], pl["start_at"], pl["end_at"]
+                clash_in_batch = any(rd == d_id and rs < e_at and re > s_at for rd, rs, re in reserved_windows)
+                if clash_in_batch:
+                    skipped_warnings.append(f"Item {idx} skipped: dock window overlaps another action in this preview.")
+                    continue
+                reserved_windows.append((d_id, s_at, e_at))
+            elif code == "ACT-20":
+                if pl.get("from_loc") and pl.get("batch_id"):
+                    key_src = (pl["from_loc"], pl["batch_id"])
+                    reserved_src_used[key_src] = reserved_src_used.get(key_src, 0) + int(pl["qty"])
+                if pl.get("to_loc") and pl["to_loc"] != "WH-02":
+                    reserved_dst_sku[pl["to_loc"]] = pl["sku_id"]
+                    reserved_dst_used[pl["to_loc"]] = reserved_dst_used.get(pl["to_loc"], 0) + int(pl["qty"])
+                if pl.get("from_loc") and pl.get("to_loc") and pl.get("sku_id"):
+                    reserved_trf_triples.add((pl["from_loc"], pl["to_loc"], pl["sku_id"]))
+
+            valid_entries.append({
+                "action_code": code,
+                "payload": pl,
+                "validated": prep["validated"],
+                "summary": prep["summary"],
+                "effects": prep.get("effects", []),
+                "warnings": prep.get("warnings", []),
+            })
+            summaries.append(f"{len(valid_entries)}. {prep['summary']}")
+            for ef in prep.get("effects", []):
+                if ef not in effects:
+                    effects.append(ef)
+            for w in prep.get("warnings", []):
+                skipped_warnings.append(w)
 
     if not valid_entries:
         reason = "; ".join(skipped_warnings) or "No valid actions could be prepared."

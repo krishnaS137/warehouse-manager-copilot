@@ -6,7 +6,7 @@ import sqlite3
 from typing import Any, Optional
 
 from langchain_core.tools import tool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.clock import Clock
 from app.db import audit, transaction
@@ -27,9 +27,68 @@ from app.insights import (
 from app.previews import prepare_preview
 
 
+class BatchActionParams(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    sku_id: Optional[str] = None
+    batch_id: Optional[str] = None
+    qty: Optional[int] = None
+    source: Optional[str] = None
+    target: Optional[str] = None
+    from_loc: Optional[str] = None
+    to_loc: Optional[str] = None
+    source_bin_id: Optional[str] = None
+    target_bin_id: Optional[str] = None
+    pick_bin_id: Optional[str] = None
+    destination_bin_id: Optional[str] = None
+    order_id: Optional[str] = None
+    delivery_id: Optional[str] = None
+    return_id: Optional[str] = None
+    cnt_id: Optional[str] = None
+    bin_id: Optional[str] = None
+    dock_id: Optional[str] = None
+    carrier_id: Optional[str] = None
+    operator: Optional[str] = None
+    start_at: Optional[str] = None
+    duration_min: Optional[int] = None
+    due_at: Optional[str] = None
+    target_kind: Optional[str] = None
+    target_id: Optional[str] = None
+    items: Optional[list[dict[str, Any]]] = None
+    lines: Optional[list[dict[str, Any]]] = None
+    batch_changes: Optional[list[dict[str, Any]]] = None
+    request_type: Optional[str] = None
+    disc_type: Optional[str] = None
+    new_priority: Optional[str] = None
+    mode: Optional[str] = None
+    work_date: Optional[str] = None
+    shift_code: Optional[str] = None
+    skill: Optional[str] = None
+    headcount: Optional[int] = None
+    task_ids: Optional[list[str]] = None
+    new_owner: Optional[str] = None
+    ticket_type: Optional[str] = None
+    severity: Optional[str] = None
+    description: Optional[str] = None
+    owner: Optional[str] = None
+    entity_ref: Optional[str] = None
+    operation: Optional[str] = None
+    new_status: Optional[str] = None
+    result: Optional[str] = None
+    outcome: Optional[str] = None
+    report_date: Optional[str] = None
+    recipient_id: Optional[str] = None
+    purpose: Optional[str] = None
+    draft_note: Optional[str] = None
+    resend: Optional[bool] = None
+    reason: Optional[str] = None
+    note: Optional[str] = None
+    notes: Optional[str] = None
+
+
 class BatchActionItem(BaseModel):
     action_code: str = Field(..., description="Action code such as ACT-11, ACT-12, ACT-14, ACT-15, ACT-16, ACT-17, ACT-20, ACT-21, ACT-22, ACT-23, ACT-24, ACT-25, ACT-27, ACT-28, ACT-29.")
-    params: dict[str, Any] = Field(default_factory=dict, description="Parameters matching that action code (e.g., {'order_id': 'SO-000576', 'operator': 'Ravi Naik'} or {'sku_id': 'SKU-1010', 'qty': 24, 'source': 'WH-02', 'target': 'PCK-A-10'}). Use 'source' and 'target' for locations.")
+    params: BatchActionParams = Field(default_factory=BatchActionParams, description="Parameters matching that action code (e.g., {'order_id': 'SO-000576', 'operator': 'Ravi Naik'} or {'sku_id': 'SKU-1015', 'qty': 500, 'source': 'RSV-B', 'target': 'RSV-A'}). Use 'source' and 'target' for locations.")
 
 
 def load_working_memory(conn: sqlite3.Connection, conversation_id: str) -> dict[str, Any]:
@@ -139,9 +198,17 @@ def build_toolsets(
         return _run_insight("ins_05", lambda: ins_05_zone_capacity(conn, clock, zone_code, near_full_only), {"zone_code": zone_code, "near_full_only": near_full_only})
 
     @tool
-    def tool_stock_age_and_expiry(sku_id: Optional[str] = None, bin_id: Optional[str] = None) -> str:
-        """INS-06: Check ageing (>60d), slow-moving (14d), near-expiry (<=30d), and expired batches."""
-        return _run_insight("ins_06", lambda: ins_06_stock_age_expiry(conn, clock, sku_id, bin_id), {"sku_id": sku_id, "bin_id": bin_id})
+    def tool_stock_age_and_expiry(
+        sku_id: Optional[str] = None,
+        bin_id: Optional[str] = None,
+        zone_code: Optional[str] = None,
+    ) -> str:
+        """INS-06: Check ageing (>60d), slow-moving (14d), near-expiry (<=30d), and expired batches, plus lowest-velocity stock when scoped by zone_code or bin_id."""
+        return _run_insight(
+            "ins_06",
+            lambda: ins_06_stock_age_expiry(conn, clock, sku_id, bin_id, zone_code),
+            {"sku_id": sku_id, "bin_id": bin_id, "zone_code": zone_code},
+        )
 
     @tool
     def tool_count_discrepancies(days: int = 14, sku_id: Optional[str] = None, bin_id: Optional[str] = None) -> str:
@@ -173,7 +240,7 @@ def build_toolsets(
         empty_only: Optional[bool] = None,
         limit: int = 25,
     ) -> str:
-        """Read-only lookup with SQL filtering before LIMIT. Supports exact IDs, name/SKU search for sku/batch/staff/contact, and zone_code/sku_id/empty_only filters for bin (e.g. zone_code='RSV-B' or 'Reserve Zone B', sku_id='SKU-1022' or 'Cough Syrup', empty_only=True), plus status/sku_id filters for orders/tasks/transfers/batches. Entity types: staff, sku, bin, dock, equipment, contact, delivery, appointment, order, dispatch_slot, handover, task, ticket, count, discrepancy, adjustment, disposal, transfer, coverage, return, batch, history, outbox, audit."""
+        """Read-only lookup with SQL filtering before LIMIT. Supports exact IDs, name/SKU search for sku/batch/staff/contact, and zone_code/sku_id/empty_only filters for bin (e.g. zone_code='RSV-B' or 'Reserve Zone B', sku_id='SKU-1022' or 'Cough Syrup', empty_only=True), plus status/sku_id filters for orders/tasks/transfers/batches. For task, status accepts comma-separated DB values from OPEN, IN_PROGRESS, BLOCKED, DONE, CANCELLED (omit status to list all). Entity types: staff, sku, bin, dock, equipment, contact, delivery, appointment, order, dispatch_slot, handover, task, ticket, count, discrepancy, adjustment, disposal, transfer, coverage, return, batch, history, outbox, audit."""
         filters = {k: v for k, v in {"zone_code": zone_code, "sku_id": sku_id, "status": status, "empty_only": empty_only}.items() if v is not None}
         res = lookup_records(conn, clock, entity_type, ref_id, limit, filters=filters or None)
         _audit_tool("lookup_records", {"entity_type": entity_type, "ref_id": ref_id, **filters}, res.get("status", "ok"))
@@ -352,8 +419,13 @@ def build_toolsets(
 
     @tool
     def prepare_batch_actions(actions: list[BatchActionItem]) -> str:
-        """Prepare ONE combined atomic preview for MULTIPLE requested actions in a single turn. Each item MUST have {"action_code": "ACT-XX", "params": {...}}. Never pass free-text reason objects without action_code."""
-        raw = [a.model_dump() if hasattr(a, "model_dump") else dict(a) for a in actions]
+        """Prepare ONE combined atomic preview for MULTIPLE requested actions in a single turn. Each item MUST have {"action_code": "ACT-XX", "params": {...}} with all required parameters (for ACT-20 transfers: sku_id, qty, source, target)."""
+        raw = []
+        for a in actions:
+            d = a.model_dump() if hasattr(a, "model_dump") else dict(a)
+            if isinstance(d.get("params"), dict):
+                d["params"] = {k: v for k, v in d["params"].items() if v is not None}
+            raw.append(d)
         return _run_prepare("BATCH", {"actions": raw})
 
     @tool

@@ -314,3 +314,51 @@ def test_tool_loop_guards_repeated_empty_calls(conn, clock, tmp_path):
     assert any('"repeated_call"' in m for m in seen_tool_msgs)
     # Only executed the actual DB lookup once despite two identical calls
     assert conn.execute("SELECT COUNT(*) FROM sys_audit WHERE event_type='TOOL_CALL'").fetchone()[0] == 1
+
+
+def test_lookup_records_sku_filters_by_zone(conn, clock):
+    from app.insights import ins_05_zone_capacity, ins_06_stock_age_expiry, lookup_records
+
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+    res = lookup_records(conn, clock, "sku", filters={"zone_code": "Reserve Zone B"})
+    assert res["status"] == "ok" and res["count"] > 0
+    assert all(r["zone_code"] == "RSV-B" for r in res["records"])
+    qtys = [r["zone_qty"] for r in res["records"]]
+    assert qtys == sorted(qtys, reverse=True)
+
+    # ins_05 includes concrete relocation candidates for near-full zones
+    z_cap = ins_05_zone_capacity(conn, clock, zone_code="Reserve Zone B", near_full_only=False)
+    assert z_cap["items"][0]["top_relocation_candidates"]
+
+    # ins_06 accepts zone_code or zone-as-bin_id and exposes lowest_velocity_in_scope
+    age_res = ins_06_stock_age_expiry(conn, clock, bin_id="Reserve Zone B")
+    assert age_res["status"] == "ok"
+    assert age_res["metrics"]["lowest_velocity_in_scope"]
+
+
+def test_execution_never_claims_preview_prepared_on_failure(conn, clock, tmp_path):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+
+    def struct_router(_msgs):
+        return CoordinatorDecision(route="execution", goal="Transfer stock")
+
+    def lying_agent(msgs):
+        if not any(m.type == "tool" for m in msgs):
+            return AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "prepare_batch_actions",
+                    "args": {"actions": [{"action_code": "ACT-20", "params": {"reason": "bad"}}]},
+                    "id": "t1",
+                    "type": "tool_call",
+                }],
+            )
+        return AIMessage(content="I have prepared a transfer. Would you like to Approve, Edit, or Reject this transfer?")
+
+    settings = _test_settings(tmp_path)
+    gw = ModelGateway(settings, [ProviderSpec("mock", "m1", ScriptedModel(struct_router, lying_agent))])
+    res = run_chat_turn(conn, clock, settings, gw, "conv-no-lie", "Transfer slow stock")
+    assert res["preview"] is None
+    assert "i have prepared" not in res["reply"].lower()
+    assert "couldn't prepare" in res["reply"].lower()
+

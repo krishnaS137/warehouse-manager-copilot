@@ -379,3 +379,35 @@ def test_act20_zone_name_and_backup_warehouse_resolution(conn, clock):
     assert p2["transfer_type"] == "FROM_WH02"
     assert p2["from_loc"] == "WH-02"
     assert p2["to_loc"].startswith("RSV-A-")
+
+
+def test_batch_act20_splits_multi_bin_zone_transfer_into_distinct_dest_bins(conn, clock):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+    prep = prepare_preview(
+        conn,
+        clock,
+        "conv-batch-split",
+        "corr-bs1",
+        "BATCH",
+        {
+            "actions": [
+                {"action_code": "ACT-20", "params": {"sku_id": "Hand Sanitiser 100 ml", "qty": 400, "source": "Reserve Zone B", "target": "Reserve Zone A"}},
+                {"action_code": "ACT-20", "params": {"sku_id": "Cough Syrup 100 ml", "qty": 700, "source": "Reserve Zone B", "target": "Reserve Zone A"}},
+            ]
+        },
+    )
+    assert prep["status"] == "ready", prep
+    actions = prep["preview"]["payload"]["actions"]
+    # Cough Syrup 700 > 500 single bin -> splits across bins -> >= 3 bin-to-bin transfers total
+    assert len(actions) >= 3
+    dests_by_sku = {}
+    for a in actions:
+        pl = a["params"]
+        dests_by_sku.setdefault(pl["sku_id"], set()).add(pl["to_loc"])
+    # Distinct SKUs must not collide on the same destination bin
+    sku_ids = list(dests_by_sku.keys())
+    assert len(sku_ids) == 2
+    assert dests_by_sku[sku_ids[0]].isdisjoint(dests_by_sku[sku_ids[1]])
+
+    app = decide_preview(conn, clock, prep["preview"]["preview_id"], "approve", prep["preview"]["content_hash"], "corr-bs1-app")
+    assert app["status"] == "committed", app

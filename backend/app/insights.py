@@ -539,20 +539,28 @@ def ins_04_sku_and_pick_bin_stock(
     )
 
 
+def _zone_free_usable_by_sku(
+    conn: sqlite3.Connection, zone_code: str, sku_ids: list[str]
+) -> dict[str, tuple[int, list[dict]]]:
+    """Return {sku_id: (total_free_usable_qty, per_bin_rows)} in zone_code via eligible_stock_rows."""
+    out: dict[str, tuple[int, list[dict]]] = {}
+    for sid in sku_ids:
+        rows = [r for r in eligible_stock_rows(conn, sid) if r["zone_code"] == zone_code]
+        out[sid] = (sum(int(r["free_qty"]) for r in rows), rows)
+    return out
+
+
 def ins_05_zone_capacity(conn: sqlite3.Connection, clock: Clock, zone_code: str | None = None, near_full_only: bool = True) -> dict:
     apply_clock(conn, clock)
     settings = get_settings_map(conn)
     threshold = setting_float(settings, "near_full_pct", 85.0)
+    slow_days = setting_int(settings, "slow_days", 14)
+    slow_cutoff_iso = (clock.now() - timedelta(days=slow_days)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    sql = "SELECT * FROM v_zone_fill"
-    params: tuple = ()
-    if zone_code:
-        sql += " WHERE zone_code=?"
-        params = (zone_code.upper(),)
-    sql += " ORDER BY fill_pct DESC, zone_code ASC"
-    rows = conn.execute(sql, params).fetchall()
+    resolved_zone = _resolve_zone_code(conn, zone_code) if zone_code else None
+    rows = conn.execute("SELECT * FROM v_zone_fill ORDER BY fill_pct DESC, zone_code ASC").fetchall()
 
-    sellable_items, held_zones, missing = [], [], []
+    sellable_items, emptier_zones, held_zones, missing = [], [], [], []
     for r in rows:
         cap = int(r["capacity_units"] or 0)
         if cap <= 0:
@@ -570,18 +578,93 @@ def ins_05_zone_capacity(conn: sqlite3.Connection, clock: Clock, zone_code: str 
             "near_full": float(r["fill_pct"]) >= threshold,
         }
         if r["counts_in_fullness"] == 1:
+            if resolved_zone and r["zone_code"] != resolved_zone:
+                if not entry["near_full"]:
+                    emptier_zones.append(entry)
+                continue
             if not near_full_only or entry["near_full"]:
                 sellable_items.append(entry)
+            else:
+                emptier_zones.append(entry)
         else:
-            held_zones.append(entry)
+            if not resolved_zone or r["zone_code"] == resolved_zone:
+                held_zones.append(entry)
 
+    last_picks = {
+        r["sku_id"]: r["last_pick"]
+        for r in conn.execute("SELECT sku_id, MAX(picked_at) AS last_pick FROM wms_pick_line GROUP BY sku_id")
+    }
+    picks_14d = {
+        r["sku_id"]: int(r["picked_qty"] or 0)
+        for r in conn.execute(
+            "SELECT sku_id, SUM(qty) AS picked_qty FROM wms_pick_line WHERE picked_at >= ? GROUP BY sku_id",
+            (slow_cutoff_iso,),
+        )
+    }
+
+    emptier_reserve = [z for z in emptier_zones if z["zone_type"] == "RESERVE"]
     recs = []
     for z in sellable_items:
         if z["near_full"]:
+            sku_rows = conn.execute(
+                "SELECT d.sku_id, s.name AS sku_name, COUNT(DISTINCT d.bin_id) AS zone_bins, SUM(d.qty) AS zone_qty "
+                "FROM v_stock_detail d JOIN wms_sku s ON s.sku_id=d.sku_id "
+                "WHERE d.zone_code=? GROUP BY d.sku_id, s.name",
+                (z["zone_code"],),
+            ).fetchall()
+            free_map = _zone_free_usable_by_sku(conn, z["zone_code"], [sr["sku_id"] for sr in sku_rows])
+            zone_skus = []
+            for sr in sku_rows:
+                sid = sr["sku_id"]
+                free_qty, free_rows = free_map.get(sid, (0, []))
+                on_hand = int(sr["zone_qty"])
+                zone_skus.append({
+                    "sku_id": sid,
+                    "sku_name": sr["sku_name"],
+                    "zone_bins": int(sr["zone_bins"]),
+                    "zone_qty": on_hand,
+                    "free_usable_qty": free_qty,
+                    "reserved_qty": max(0, on_hand - free_qty),
+                    "free_by_bin": [
+                        {"bin_id": r["bin_id"], "batch_id": r["batch_id"], "free_qty": int(r["free_qty"])}
+                        for r in free_rows
+                    ],
+                    "picked_14d": picks_14d.get(sid, 0),
+                    "last_pick": last_picks.get(sid),
+                    "is_slow_moving": (last_picks.get(sid) is None or last_picks[sid] < slow_cutoff_iso),
+                })
+            zone_skus.sort(key=lambda x: (not x["is_slow_moving"], -x["free_usable_qty"], -x["zone_qty"], x["picked_14d"], x["sku_id"]))
+            z["top_relocation_candidates"] = zone_skus[:5]
+            slow_cands = [c for c in zone_skus if c["is_slow_moving"] and c["free_usable_qty"] > 0]
+            movable_cands = [c for c in zone_skus if c["free_usable_qty"] > 0]
+
+            if emptier_reserve:
+                best = min(emptier_reserve, key=lambda x: x["fill_pct"])
+                target_hint = f"{best['zone_code']} ({best['fill_pct']}% full, {best['free_units']} free units)"
+            else:
+                target_hint = "an emptier reserve bin or WH-02"
+
+            def _fmt_cand(c: dict) -> str:
+                if c["free_usable_qty"] < c["zone_qty"]:
+                    return f"{c['sku_name']} ({c['free_usable_qty']} free usable of {c['zone_qty']} on-hand)"
+                return f"{c['sku_name']} ({c['free_usable_qty']} units)"
+
+            if slow_cands:
+                cand_txt = ", ".join(_fmt_cand(c) for c in slow_cands[:3])
+                reason = f"Zone {z['zone_code']} is at {z['fill_pct']}% ({z['units']}/{z['capacity_units']}); move slow-moving stock ({cand_txt}) to {target_hint}."
+            elif movable_cands:
+                cand_txt = ", ".join(_fmt_cand(c) for c in movable_cands[:3])
+                reason = (
+                    f"Zone {z['zone_code']} is at {z['fill_pct']}% ({z['units']}/{z['capacity_units']}); "
+                    f"no items have been idle >{slow_days}d, so relocate highest-space/lowest-velocity stock ({cand_txt}) to {target_hint}."
+                )
+            else:
+                reason = f"Zone {z['zone_code']} is at {z['fill_pct']}% ({z['units']}/{z['capacity_units']}); consider relieving space into {target_hint}."
+
             recs.append({
                 "action_code": "ACT-20",
                 "target": z["zone_code"],
-                "reason": f"Zone {z['zone_code']} is at {z['fill_pct']}% ({z['units']}/{z['capacity_units']}); move slow-moving stock to an emptier reserve bin or WH-02.",
+                "reason": reason,
             })
 
     qtn_status = []
@@ -611,7 +694,7 @@ def ins_05_zone_capacity(conn: sqlite3.Connection, clock: Clock, zone_code: str 
         clock,
         {"threshold_pct": threshold},
         sellable_items,
-        {"near_full_count": sum(1 for x in sellable_items if x["near_full"]), "held_zones": held_zones, "quarantine_qc_status": qtn_status},
+        {"near_full_count": sum(1 for x in sellable_items if x["near_full"]), "emptier_zones": emptier_zones, "held_zones": held_zones, "quarantine_qc_status": qtn_status},
         missing,
         f"Only PICK and RESERVE zones count toward storage fullness (flagged >= {threshold}%); held/staging zones are listed separately.",
         ["v_zone_fill", "task_task"],
@@ -620,7 +703,11 @@ def ins_05_zone_capacity(conn: sqlite3.Connection, clock: Clock, zone_code: str 
 
 
 def ins_06_stock_age_expiry(
-    conn: sqlite3.Connection, clock: Clock, sku_id: str | None = None, bin_id: str | None = None
+    conn: sqlite3.Connection,
+    clock: Clock,
+    sku_id: str | None = None,
+    bin_id: str | None = None,
+    zone_code: str | None = None,
 ) -> dict:
     apply_clock(conn, clock)
     settings = get_settings_map(conn)
@@ -631,9 +718,27 @@ def ins_06_stock_age_expiry(
     today_d = date.fromisoformat(clock.business_date())
     slow_cutoff_iso = (clock.now() - timedelta(days=slow_days)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    resolved_sku = _resolve_sku_id_for_lookup(conn, sku_id) if sku_id else None
+    resolved_zone = _resolve_zone_code(conn, zone_code) if zone_code else None
+    resolved_bin = bin_id
+    if bin_id and not resolved_zone:
+        exact_bin = conn.execute("SELECT 1 FROM wms_bin WHERE bin_id=?", (bin_id,)).fetchone()
+        if not exact_bin:
+            maybe_zone = _resolve_zone_code(conn, bin_id)
+            if maybe_zone:
+                resolved_zone = maybe_zone
+                resolved_bin = None
+
     last_picks = {
         r["sku_id"]: r["last_pick"]
         for r in conn.execute("SELECT sku_id, MAX(picked_at) AS last_pick FROM wms_pick_line GROUP BY sku_id")
+    }
+    picks_14d = {
+        r["sku_id"]: int(r["picked_qty"] or 0)
+        for r in conn.execute(
+            "SELECT sku_id, SUM(qty) AS picked_qty FROM wms_pick_line WHERE picked_at >= ? GROUP BY sku_id",
+            (slow_cutoff_iso,),
+        )
     }
 
     sql = (
@@ -642,16 +747,20 @@ def ins_06_stock_age_expiry(
         "FROM v_stock_detail d JOIN wms_sku k ON k.sku_id=d.sku_id WHERE 1=1"
     )
     params: list = []
-    if sku_id:
+    if resolved_sku:
         sql += " AND d.sku_id=?"
-        params.append(sku_id)
-    if bin_id:
+        params.append(resolved_sku)
+    if resolved_bin:
         sql += " AND d.bin_id=?"
-        params.append(bin_id)
+        params.append(resolved_bin)
+    if resolved_zone:
+        sql += " AND d.zone_code=?"
+        params.append(resolved_zone)
     sql += " ORDER BY d.expiry_date ASC NULLS LAST, d.received_date ASC NULLS FIRST, d.batch_id ASC"
 
     items, expired_list, missing = [], [], []
-    for r in conn.execute(sql, params).fetchall():
+    scoped_rows = conn.execute(sql, params).fetchall()
+    for r in scoped_rows:
         flags = []
         age_days = None
         if r["received_date"] is None:
@@ -719,17 +828,48 @@ def ins_06_stock_age_expiry(
             })
             break
 
+    lowest_velocity_in_scope = []
+    if resolved_zone or resolved_bin:
+        outgoing_map, _ = get_committed_outgoing(conn)
+        by_sku: dict[str, dict] = {}
+        for r in scoped_rows:
+            sid = r["sku_id"]
+            if sid not in by_sku:
+                by_sku[sid] = {
+                    "sku_id": sid,
+                    "sku_name": r["sku_name"],
+                    "zone_code": r["zone_code"],
+                    "bins": [],
+                    "qty": 0,
+                    "free_usable_qty": 0,
+                    "picked_14d": picks_14d.get(sid, 0),
+                    "last_pick": last_picks.get(sid),
+                }
+            by_sku[sid]["qty"] += int(r["qty"])
+            if r["stock_status"] == "AVAILABLE":
+                by_sku[sid]["free_usable_qty"] += max(0, int(r["qty"]) - outgoing_map.get((r["bin_id"], r["batch_id"]), 0))
+            if r["bin_id"] not in by_sku[sid]["bins"]:
+                by_sku[sid]["bins"].append(r["bin_id"])
+        lowest_velocity_in_scope = sorted(
+            by_sku.values(), key=lambda x: (-x["free_usable_qty"], -x["qty"], x["picked_14d"], x["sku_id"])
+        )[:8]
+
     return _envelope(
         "INS-06",
         clock,
-        {"ageing_days": ageing_days, "slow_days": slow_days, "near_expiry_days": near_exp_days},
+        {"ageing_days": ageing_days, "slow_days": slow_days, "near_expiry_days": near_exp_days, "zone_code": resolved_zone},
         items,
-        {"expired_count": len(expired_list), "expired_items": expired_list, "flagged_active_count": len(items)},
+        {
+            "expired_count": len(expired_list),
+            "expired_items": expired_list,
+            "flagged_active_count": len(items),
+            "lowest_velocity_in_scope": lowest_velocity_in_scope,
+        },
         missing,
         f"Ageing > {ageing_days}d; near-expiry 0..{near_exp_days}d; expired < {clock.business_date()} (separate list); slow-moving = no picks in {slow_days}d.",
         ["v_stock_detail", "wms_pick_line"],
         recs,
-        status=("ok" if (items or expired_list) else ("missing_data" if missing else "empty")),
+        status=("ok" if (items or expired_list or lowest_velocity_in_scope) else ("missing_data" if missing else "empty")),
     )
 
 
@@ -1225,7 +1365,16 @@ def lookup_records(
         "order": ("SELECT * FROM erp_order ", "order_id", False),
         "dispatch_slot": ("SELECT * FROM tms_dispatch_slot ", "dsp_id", False),
         "handover": ("SELECT * FROM tms_handover ", "hov_id", False),
-        "task": ("SELECT * FROM task_task ", "task_id", False),
+        "task": (
+            "SELECT t.*, s.full_name AS owner_name, "
+            "COALESCE("
+            "(SELECT k.name FROM wms_batch b JOIN wms_sku k ON k.sku_id=b.sku_id WHERE b.batch_id=t.linked_ref), "
+            "(SELECT k.name FROM wms_bin bn JOIN wms_sku k ON k.sku_id=bn.home_sku_id WHERE bn.bin_id=t.linked_ref)"
+            ") AS sku_name "
+            "FROM task_task t LEFT JOIN hr_staff s ON s.staff_id=t.owner_id ",
+            "t.task_id",
+            False,
+        ),
         "ticket": ("SELECT * FROM task_ticket ", "tkt_id", False),
         "count": ("SELECT * FROM wms_count ", "cnt_id", False),
         "discrepancy": ("SELECT * FROM wms_discrepancy ", "dsc_id", False),
@@ -1253,6 +1402,34 @@ def lookup_records(
         where_clauses.append(f"{id_col}=?")
         params.append(ref_id)
 
+    if key == "sku" and flt.get("zone_code"):
+        z_code = _resolve_zone_code(conn, str(flt["zone_code"]))
+        if not z_code:
+            return {"status": "empty", "entity_type": key, "count": 0, "records": []}
+        zone_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT s.*, z.zone_code, COUNT(DISTINCT z.bin_id) AS zone_bins, "
+                "SUM(z.qty) AS zone_qty, MIN(z.received_date) AS oldest_received_date "
+                "FROM v_stock_detail z "
+                "JOIN v_sku_stock s ON s.sku_id = z.sku_id "
+                "WHERE z.zone_code = ? "
+                "GROUP BY z.sku_id "
+                "ORDER BY zone_qty DESC, oldest_received_date ASC, s.sku_id ASC "
+                "LIMIT ?",
+                (z_code, max(row_limit, 50)),
+            ).fetchall()
+        ]
+        free_map = _zone_free_usable_by_sku(conn, z_code, [r["sku_id"] for r in zone_rows])
+        for r in zone_rows:
+            free_qty, free_rows = free_map.get(r["sku_id"], (0, []))
+            r["free_usable_qty"] = free_qty
+            r["free_by_bin"] = [
+                {"bin_id": fr["bin_id"], "batch_id": fr["batch_id"], "free_qty": int(fr["free_qty"])}
+                for fr in free_rows
+            ]
+        return {"status": "ok" if zone_rows else "empty", "entity_type": key, "count": len(zone_rows), "records": zone_rows}
+
     if key == "bin":
         if flt.get("zone_code"):
             z_code = _resolve_zone_code(conn, str(flt["zone_code"]))
@@ -1276,15 +1453,31 @@ def lookup_records(
             where_clauses.append("l.units=0")
             row_limit = max(row_limit, 50)
     else:
-        if flt.get("sku_id") and key in {"batch", "transfer", "adjustment", "disposal", "count", "return"}:
+        if flt.get("sku_id") and key in {"batch", "transfer", "adjustment", "disposal", "count", "return", "task"}:
             s_id = _resolve_sku_id_for_lookup(conn, str(flt["sku_id"]))
             if not s_id:
                 return {"status": "empty", "entity_type": key, "count": 0, "records": []}
-            where_clauses.append("sku_id=?")
-            params.append(s_id)
+            if key == "task":
+                where_clauses.append(
+                    "(t.linked_ref IN (SELECT batch_id FROM wms_batch WHERE sku_id=?) "
+                    "OR t.linked_ref IN (SELECT bin_id FROM wms_bin WHERE home_sku_id=?) "
+                    "OR t.task_id IN (SELECT task_id FROM task_line WHERE sku_id=?) "
+                    "OR t.linked_ref IN (SELECT order_id FROM erp_order_line WHERE sku_id=?))"
+                )
+                params.extend([s_id, s_id, s_id, s_id])
+            else:
+                where_clauses.append("sku_id=?")
+                params.append(s_id)
         if flt.get("status") and key in {"order", "delivery", "task", "ticket", "transfer", "adjustment", "disposal", "count", "coverage"}:
-            where_clauses.append("status=?")
-            params.append(str(flt["status"]).strip().upper())
+            statuses = [tok.strip().upper() for tok in str(flt["status"]).split(",") if tok.strip()]
+            col = "t.status" if key == "task" else "status"
+            if len(statuses) == 1:
+                where_clauses.append(f"{col}=?")
+                params.append(statuses[0])
+            elif statuses:
+                ph = ",".join("?" * len(statuses))
+                where_clauses.append(f"{col} IN ({ph})")
+                params.extend(statuses)
 
     sql = base_sql
     if where_clauses:
