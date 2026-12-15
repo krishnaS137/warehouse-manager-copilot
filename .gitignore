@@ -1,26 +1,8 @@
-# Python environment and generated files
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-
-# Secrets
 .env
-.env.*
-!.env.example
-
-# Local database files
 *.db
-*.sqlite
-*.sqlite3
-
-# Frontend dependencies and generated files
+*.db-wal
+*.db-shm
+__pycache__/
+.pytest_cache/
+.venv/
 node_modules/
-dist/
-
-# Editor and operating-system files
-.vscode/
-.idea/
-.DS_Store
-
-.env
