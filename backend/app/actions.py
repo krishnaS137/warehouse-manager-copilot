@@ -2244,8 +2244,8 @@ def _prep_act20(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         if sum(r["free_qty"] for r in rows) < qty:
             return _invalid(f"Source {src} lacks {qty} free usable units of {sku_row['sku_id']}.")
         if not batch_id:
-            if rows[0]["free_qty"] < qty:
-                return _invalid(f"Single batch {rows[0]['batch_id']} in {src} only has {rows[0]['free_qty']} free; specify batch_id or split.")
+            if rows[0]["rem_qty"] < qty:
+                return _invalid(f"Single batch {rows[0]['batch_id']} in {src} only has {rows[0]['rem_qty']} free; specify batch_id or split.")
             batch_id = rows[0]["batch_id"]
 
     if dst_room is not None and dst_room < qty:
@@ -3790,13 +3790,25 @@ def _prep_batch(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
             skipped_warnings.append(f"{prep.get('reason', 'Could not prepare this item.')}")
             continue
 
-        pl = prep["payload"]
-        # Prevent intra-batch dock clashes for ACT-11 / ACT-24
-        if code in ("ACT-11", "ACT-24") and pl.get("dock_id") and pl.get("start_at") and pl.get("end_at"):
-            d_id, s_at, e_at = pl["dock_id"], pl["start_at"], pl["end_at"]
-            clash_in_batch = any(rd == d_id and rs < e_at and re > s_at for rd, rs, re in reserved_windows)
-            if clash_in_batch:
-                skipped_warnings.append(f"Item {idx} skipped: dock window overlaps another action in this preview.")
+        expanded = _expand_act20_if_split(params) if code == "ACT-20" else None
+        sub_params_list = expanded if expanded is not None else [params]
+
+        for sub_params in sub_params_list:
+            spec = ACTIONS[code]
+            call_params = (
+                {
+                    **sub_params,
+                    "_reserved_src_used": reserved_src_used,
+                    "_reserved_dst_sku": reserved_dst_sku,
+                    "_reserved_dst_used": reserved_dst_used,
+                    "_reserved_trf_triples": reserved_trf_triples,
+                }
+                if code == "ACT-20"
+                else sub_params
+            )
+            prep = spec.prepare(conn, clock, call_params)
+            if prep["status"] != "ready":
+                skipped_warnings.append(f"{prep.get('reason', 'Could not prepare this item.')}")
                 continue
             reserved_windows.append((d_id, s_at, e_at))
 

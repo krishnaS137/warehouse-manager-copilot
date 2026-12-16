@@ -300,6 +300,12 @@ def _run_tool_loop(
             break
 
     # Final no-tool turn so the user gets a specific, helpful plain-English explanation
+    if stop_on_preview is not None and stop_on_preview.get("preview") is None and last_failure_reason:
+        convo.append(
+            SystemMessage(
+                content="No preview was created because preparation failed. Do NOT say you prepared a transfer/action or ask to Approve/Edit/Reject. Explain plainly what failed or what is needed."
+            )
+        )
     try:
         final_msg = gateway.invoke_with_tools(conn, clock, corr_id, role, [], convo, deadline)
         text = _guard_reply_without_preview(extract_text(final_msg.content))
