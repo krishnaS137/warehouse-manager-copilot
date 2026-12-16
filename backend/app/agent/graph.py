@@ -65,7 +65,7 @@ INSIGHTS_PROMPT = """You are the Insights Specialist Agent (READ-ONLY).
 
 EXECUTION_PROMPT = """Execution Specialist (PREPARE-ONLY; never writes business records directly).
 1. Call `prepare_*` (or `prepare_batch_actions` for 2+ actions, `items=[...]` for ACT-16; use `prepare_workforce_or_ticket` ACT-27 `mode="REASSIGN"` for task reassignments, NOT ACT-29 UPDATE) on step 1 with whatever names/hints the manager gave—pass named suppliers, customers, products, docks, or staff directly into `delivery_id`, `order_id`, `sku_id`, `dock_id`, or `operator` (e.g. "Malabar Beverages"); NEVER leave a named target blank. If the manager did NOT name a staff member (or asked you to find/pick someone, or said "yes" to assigning someone else), omit `operator`/`new_owner` so `prepare_*` auto-picks an eligible person. Do NOT pre-run lookup/insight/staff tools unless `prepare_*` returns `needs_input`/`invalid`/`conflict`.
-2. Resolve relative dates/times ("today", "tomorrow at 10:00 AM", "yesterday") using `Warehouse time` in local timezone (or pass the phrase directly to tools); NEVER ask the manager for ISO/UTC date formats. Leave omitted optional fields blank so DB defaults apply; if a lookup resolves a missing target/date, immediately re-call `prepare_*`.
+2. Resolve relative dates/times ("today", "tomorrow at 10:00 AM", "yesterday") using `Warehouse time` in local timezone (or pass the phrase directly to tools); NEVER ask the manager for ISO/UTC date formats. Leave omitted optional fields (including `start_at`/`due_at` when no time was specified) blank so DB defaults auto-pick a valid future slot; if a lookup resolves a missing target/date, immediately re-call `prepare_*`.
 3. If `prepare_*` returns `invalid`/`needs_input` on staff, order, or record lookup, ALWAYS run `tool_resolve_staff` / `tool_lookup_records` / `tool_staffing_and_workload` BEFORE replying: NEVER ask the manager for a name or reference they asked you to find, and NEVER offer to assign to "someone else on duty" unless your tool results show another eligible person on that shift. If nobody else on that shift is eligible, list the real qualified staff across shifts/tomorrow and suggest concrete options (e.g. shift coverage or keeping the current owner). Only ask the manager if `prepare_*` still returns `needs_input` with multiple genuinely ambiguous items and no context.
 4. STRICT NO-ID RULE: Plain English with real names only; NEVER output internal IDs/codes.
 5. Contact emails in master records are read-only from chat: never try to update contact emails or pass email addresses into recipient_id/target_id (explain plainly if a contact has no email on file). On `status == "ready"`, summarize plainly and ask the manager to Approve, Edit, or Reject."""
@@ -146,20 +146,76 @@ def _run_tool_loop(
     deadline: float,
     stop_on_preview: dict[str, Any] | None = None,
 ) -> str:
-    MAX_TOOL_VALIDATION_RETRIES = 2
+    MAX_SCHEMA_RETRIES = 2
+    MAX_DOMAIN_INVALID_RETRIES = 3
     tool_map = {t.name: t for t in tools}
     convo: list[BaseMessage] = [SystemMessage(content=system_prompt), *messages]
     empty_or_blocked_calls: set[str] = set()
-    validation_retries: dict[str, int] = {}
+    schema_retries: dict[str, int] = {}
+    domain_invalid_retries: dict[str, int] = {}
     last_failure_reason: str | None = None
     last_failure_tool: str | None = None
+
+    def _format_failure_fallback(reason: str | None) -> str:
+        if reason:
+            clean_reason = reason
+            for raw, plain in (
+                ("from_loc", "source location"),
+                ("to_loc", "target location"),
+                ("source_bin_id", "source bin"),
+                ("target_bin_id", "target bin"),
+                ("pick_bin_id", "picking bin"),
+                ("sku_id", "product"),
+                ("order_id", "customer order"),
+                ("batch_id", "batch"),
+                ("delivery_id", "delivery"),
+            ):
+                clean_reason = clean_reason.replace(raw, plain)
+            return (
+                f"I couldn't prepare that action right now: {clean_reason} "
+                "No changes were made — please tell me the specific product, quantity, or location you'd like to use, or try one action at a time."
+            )
+        return (
+            "I wasn't able to finish preparing that request within the allowed reasoning steps. "
+            "No changes were made — please try breaking it into a smaller request (for example, one order or product group at a time)."
+        )
+
+    def _guard_reply_without_preview(reply_text: str) -> str:
+        if stop_on_preview is None or stop_on_preview.get("preview") is not None:
+            return reply_text
+        lowered = (reply_text or "").lower()
+        false_preview_markers = (
+            "i have prepared",
+            "i've prepared",
+            "approve, edit, or reject",
+            "would you like to approve",
+            "preview is ready",
+        )
+        if any(m in lowered for m in false_preview_markers):
+            return _format_failure_fallback(last_failure_reason)
+        return reply_text
 
     for _step in range(max_steps):
         ai_msg: AIMessage = gateway.invoke_with_tools(conn, clock, corr_id, role, tools, convo, deadline)
         convo.append(ai_msg)
         tool_calls = getattr(ai_msg, "tool_calls", None) or []
         if not tool_calls:
-            return extract_text(ai_msg.content)
+            invalid_tcs = getattr(ai_msg, "invalid_tool_calls", None) or []
+            if invalid_tcs:
+                mal_tries = schema_retries.get("__malformed__", 0) + 1
+                schema_retries["__malformed__"] = mal_tries
+                if mal_tries <= MAX_SCHEMA_RETRIES:
+                    convo.append(
+                        HumanMessage(
+                            content="Your previous tool call had malformed JSON arguments. Retry with valid JSON arguments, or explain plainly in English."
+                        )
+                    )
+                    continue
+                break
+            text = extract_text(ai_msg.content)
+            if text:
+                return _guard_reply_without_preview(text)
+            break
 
         stop_after_limit = False
         for tc in tool_calls:
@@ -175,35 +231,38 @@ def _run_tool_loop(
                     "status": "repeated_call",
                     "hint": "You already ran this exact tool call with the same arguments and received no actionable match. Change the arguments to fix the error, or stop and explain plainly to the manager what is missing or blocked.",
                 })
-            elif validation_retries.get(name, 0) >= MAX_TOOL_VALIDATION_RETRIES and name.startswith("prepare_"):
+            elif (
+                schema_retries.get(name, 0) >= MAX_SCHEMA_RETRIES
+                or domain_invalid_retries.get(name, 0) >= MAX_DOMAIN_INVALID_RETRIES
+            ) and name.startswith("prepare_"):
                 stop_after_limit = True
                 result_str = json.dumps({
                     "status": "retry_limit_reached",
                     "reason": last_failure_reason or "Tool arguments remained invalid after multiple retries.",
-                    "hint": f"Retry limit ({MAX_TOOL_VALIDATION_RETRIES}) reached for {name}. Do NOT call it again; give the manager a clear plain-English explanation of what could not be prepared and why.",
+                    "hint": f"Retry limit reached for {name}. Do NOT call it again; give the manager a clear plain-English explanation of what could not be prepared and why.",
                 })
             else:
                 try:
                     result_str = str(tool_map[name].invoke(args))
                 except Exception as exc:
-                    tries = validation_retries.get(name, 0) + 1
-                    validation_retries[name] = tries
+                    tries = schema_retries.get(name, 0) + 1
+                    schema_retries[name] = tries
                     err_detail = str(exc)
                     last_failure_reason, last_failure_tool = err_detail, name
-                    if tries >= MAX_TOOL_VALIDATION_RETRIES:
+                    if tries >= MAX_SCHEMA_RETRIES:
                         stop_after_limit = True
                         result_str = json.dumps({
                             "status": "retry_limit_reached",
                             "reason": f"Invalid arguments for {name}: {err_detail}",
-                            "hint": f"You have used all {MAX_TOOL_VALIDATION_RETRIES} retries for {name}. Stop retrying and explain the exact issue clearly in plain English.",
+                            "hint": f"You have used all {MAX_SCHEMA_RETRIES} retries for {name}. Stop retrying and explain the exact issue clearly in plain English.",
                         })
                     else:
                         result_str = json.dumps({
                             "status": "validation_error",
                             "reason": f"Invalid arguments for {name}: {err_detail}",
                             "attempt": tries,
-                            "max_retries": MAX_TOOL_VALIDATION_RETRIES,
-                            "hint": f"Fix the argument schema and retry (attempt {tries}/{MAX_TOOL_VALIDATION_RETRIES}).",
+                            "max_retries": MAX_SCHEMA_RETRIES,
+                            "hint": f"Fix the argument schema and retry (attempt {tries}/{MAX_SCHEMA_RETRIES}).",
                         })
                 else:
                     try:
@@ -215,17 +274,17 @@ def _run_tool_loop(
                                 last_failure_tool = name
                                 empty_or_blocked_calls.add(call_key)
                                 if st == "invalid" and name.startswith("prepare_"):
-                                    tries = validation_retries.get(name, 0) + 1
-                                    validation_retries[name] = tries
-                                    if tries >= MAX_TOOL_VALIDATION_RETRIES:
+                                    tries = domain_invalid_retries.get(name, 0) + 1
+                                    domain_invalid_retries[name] = tries
+                                    if tries >= MAX_DOMAIN_INVALID_RETRIES:
                                         stop_after_limit = True
                                         parsed["retry_limit_reached"] = True
-                                        parsed["hint"] = f"Retry limit ({MAX_TOOL_VALIDATION_RETRIES}) reached. Stop retrying and explain the exact issue plainly to the manager."
+                                        parsed["hint"] = f"Retry limit ({MAX_DOMAIN_INVALID_RETRIES}) reached. Stop retrying and explain the exact issue plainly to the manager."
                                         result_str = json.dumps(parsed)
                                     else:
                                         parsed["attempt"] = tries
-                                        parsed["max_retries"] = MAX_TOOL_VALIDATION_RETRIES
-                                        parsed["hint"] = f"Fix the arguments based on 'reason' and retry ({tries}/{MAX_TOOL_VALIDATION_RETRIES})."
+                                        parsed["max_retries"] = MAX_DOMAIN_INVALID_RETRIES
+                                        parsed["hint"] = f"Fix the arguments based on 'reason' and retry ({tries}/{MAX_DOMAIN_INVALID_RETRIES})."
                                         result_str = json.dumps(parsed)
                             elif st == "empty":
                                 empty_or_blocked_calls.add(call_key)
@@ -243,33 +302,12 @@ def _run_tool_loop(
     # Final no-tool turn so the user gets a specific, helpful plain-English explanation
     try:
         final_msg = gateway.invoke_with_tools(conn, clock, corr_id, role, [], convo, deadline)
-        text = extract_text(final_msg.content)
+        text = _guard_reply_without_preview(extract_text(final_msg.content))
         if text:
             return text
     except Exception:
         pass
-    if last_failure_reason:
-        clean_reason = last_failure_reason
-        for raw, plain in (
-            ("from_loc", "source location"),
-            ("to_loc", "target location"),
-            ("source_bin_id", "source bin"),
-            ("target_bin_id", "target bin"),
-            ("pick_bin_id", "picking bin"),
-            ("sku_id", "product"),
-            ("order_id", "customer order"),
-            ("batch_id", "batch"),
-            ("delivery_id", "delivery"),
-        ):
-            clean_reason = clean_reason.replace(raw, plain)
-        return (
-            f"I couldn't prepare that action right now: {clean_reason} "
-            "No changes were made — please tell me the specific product, quantity, or location you'd like to use, or try one action at a time."
-        )
-    return (
-        "I wasn't able to finish preparing that request within the allowed reasoning steps. "
-        "No changes were made — please try breaking it into a smaller request (for example, one order or product group at a time)."
-    )
+    return _format_failure_fallback(last_failure_reason)
 
 
 def _truncate_text(text: str, limit: int) -> str:

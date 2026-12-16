@@ -1169,9 +1169,21 @@ def ins_10_operational_priorities(conn: sqlite3.Connection, clock: Clock) -> dic
         if name == "INS-01":
             for d in res["items"]:
                 if d["overdue"]:
-                    act = "ACT-12" if d["overdue_class"] == "ARRIVED_WAITING" else "ACT-11 / EXT-01"
+                    if d["overdue_class"] == "ARRIVED_WAITING":
+                        if d.get("open_unloading_task_id"):
+                            act = "ACT-29 / ACT-27"
+                            reason = (
+                                f"{d['hours_late']}h late (ARRIVED_WAITING; unloading task "
+                                f"{d['open_unloading_task_id']} already open — complete or reassign)."
+                            )
+                        else:
+                            act = "ACT-12"
+                            reason = f"{d['hours_late']}h late ({d['overdue_class']})."
+                    else:
+                        act = "ACT-11 / EXT-01"
+                        reason = f"{d['hours_late']}h late ({d['overdue_class']})."
                     add(2, d["expected_at"], "HIGH", "INS-01", d["delivery_id"],
-                        f"Overdue delivery {d['delivery_id']} ({d['supplier_name']})", f"{d['hours_late']}h late ({d['overdue_class']}).", act)
+                        f"Overdue delivery {d['delivery_id']} ({d['supplier_name']})", reason, act)
         elif name == "INS-03":
             for o in res["items"]:
                 if "PAST_CUTOFF" in o["risk_reasons"]:

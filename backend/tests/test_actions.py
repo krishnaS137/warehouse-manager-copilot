@@ -707,3 +707,29 @@ def test_act30_rejects_supplier_params_and_ext01_batch_handles_missing_email(con
     assert ok_note_email["status"] == "ready", ok_note_email
     decide_preview(conn, day_clock, ok_note_email["preview"]["preview_id"], "reject", ok_note_email["preview"]["content_hash"], "corr-e11")
     assert conn.execute("SELECT email FROM tms_contact WHERE contact_id='SUP-06'").fetchone()[0] is None
+
+
+def test_act11_rejects_arrived_delivery_and_act12_conflict_guides_reassignment(conn):
+    day_clock = Clock(fixed=datetime(2026, 12, 16, 11, 0, tzinfo=timezone.utc), tz="Asia/Kolkata")
+    seed_database(conn, day_clock, days=21, profile="demo", rng_seed=42)
+
+    arrived = conn.execute("SELECT delivery_id FROM tms_delivery WHERE status='ARRIVED' LIMIT 1").fetchone()[0]
+    p11_arr = prepare_preview(conn, day_clock, "conv-arr", "corr-arr1", "ACT-11", {"delivery_id": arrived, "reschedule": True})
+    assert p11_arr["status"] == "invalid"
+    assert "ARRIVED" in p11_arr["reason"]
+
+    # When supplier has both ARRIVED and SCHEDULED deliveries, ACT-11 (reschedule=True) picks the SCHEDULED one
+    p11_sup = prepare_preview(conn, day_clock, "conv-arr", "corr-arr2", "ACT-11", {"delivery_id": "Konkan Dairy Co-op", "reschedule": True})
+    assert p11_sup["status"] == "ready"
+    assert p11_sup["preview"]["payload"]["delivery_id"] != arrived
+    decide_preview(conn, day_clock, p11_sup["preview"]["preview_id"], "reject", p11_sup["preview"]["content_hash"], "corr-arr2")
+
+    # Open unloading task conflict explains existing assignee and ACT-27/ACT-29 next steps
+    if not conn.execute("SELECT 1 FROM task_task WHERE task_type='UNLOADING_RECEIPT' AND target_key=? AND status='OPEN'", (arrived,)).fetchone():
+        conn.execute(
+            "INSERT INTO task_task VALUES ('TSK-000888','UNLOADING_RECEIPT','Unload','EMP-09','NORMAL','2026-12-16T12:00:00Z','OPEN',40,?,?,NULL,'MANAGER','2026-12-16T08:00:00Z',NULL)",
+            (arrived, arrived),
+        )
+    p12_dup = prepare_preview(conn, day_clock, "conv-arr", "corr-arr3", "ACT-12", {"delivery_id": arrived})
+    assert p12_dup["status"] == "conflict"
+    assert "ACT-27" in p12_dup["reason"] and "ACT-29" in p12_dup["reason"]

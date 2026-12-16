@@ -28,10 +28,15 @@ _NON_RETRYABLE_MARKERS = (
     "rate limit",
     "rate_limit",
     "quota",
+    "503",
+    "unavailable",
+    "high demand",
+    "overloaded",
     "504",
     "deadline_exceeded",
     "timeout",
     "timed out",
+    "empty model response",
     "400",
     "invalid_argument",
     "401",
@@ -150,6 +155,52 @@ def _sanitize_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
         else:
             clean.append(HumanMessage(content=extract_text(m.content)))
     return clean
+
+
+def _prepare_messages_for_provider(messages: list[BaseMessage], provider: str) -> list[BaseMessage]:
+    """Keep Gemini thought signatures/thinking blocks intact for Gemini; sanitize for other providers."""
+    if provider != "gemini":
+        return _sanitize_messages(messages)
+    prepared: list[BaseMessage] = []
+    for m in messages:
+        if isinstance(m, SystemMessage):
+            prepared.append(SystemMessage(content=extract_text(m.content)))
+        elif isinstance(m, HumanMessage):
+            prepared.append(HumanMessage(content=extract_text(m.content)))
+        elif isinstance(m, ToolMessage):
+            prepared.append(ToolMessage(content=str(m.content), tool_call_id=m.tool_call_id, name=getattr(m, "name", None)))
+        elif isinstance(m, AIMessage):
+            tcs = getattr(m, "tool_calls", None) or []
+            raw_akw = getattr(m, "additional_kwargs", None) or {}
+            akw = {k: v for k, v in raw_akw.items() if k.startswith("__gemini")}
+            raw_rmeta = getattr(m, "response_metadata", None) or {}
+            rmeta = {k: v for k, v in raw_rmeta.items() if k in ("model_name", "model_provider", "output_version")}
+            # Preserve Gemini list content blocks (e.g. thinking/signature extras) and thought_signature kwargs
+            raw_content = m.content if isinstance(m.content, list) else extract_text(m.content)
+            prepared.append(
+                AIMessage(
+                    content=raw_content,
+                    tool_calls=tcs,
+                    additional_kwargs=akw,
+                    response_metadata=rmeta,
+                )
+            )
+        else:
+            prepared.append(HumanMessage(content=extract_text(m.content)))
+    return prepared
+
+
+def _is_empty_response(out: Any) -> bool:
+    """Return True if a model returned neither tool calls, invalid tool calls, nor non-empty text/structured data."""
+    if out is None:
+        return True
+    if isinstance(out, AIMessage):
+        return not (
+            getattr(out, "tool_calls", None)
+            or getattr(out, "invalid_tool_calls", None)
+            or extract_text(out.content)
+        )
+    return False
 
 
 class ModelGateway:
@@ -307,7 +358,7 @@ class ModelGateway:
         if not self._providers:
             raise ModelUnavailableError("No LLM providers configured.")
 
-        neutral = _sanitize_messages(messages)
+        msg_cache: dict[str, list[BaseMessage]] = {}
         last_err: Exception | None = None
         if not hasattr(self, "_sticky"):
             self._sticky: dict[tuple[str, str], tuple[str, str]] = {}
@@ -315,6 +366,11 @@ class ModelGateway:
             self._bound_cache = {}
         preferred = self._sticky.get((corr_id, role))
         for spec in self._ordered_providers(preferred=preferred, role=role):
+            msg_key = "gemini" if spec.provider == "gemini" else "neutral"
+            provider_msgs = msg_cache.get(msg_key)
+            if provider_msgs is None:
+                provider_msgs = _prepare_messages_for_provider(messages, spec.provider)
+                msg_cache[msg_key] = provider_msgs
             for attempt in range(max(1, self.settings.max_provider_attempts)):
                 if time.monotonic() >= deadline:
                     raise ModelUnavailableError("Request run budget exceeded while calling models.")
@@ -325,7 +381,13 @@ class ModelGateway:
                     if runnable is None:
                         runnable = fn_builder(spec)
                         self._bound_cache[full_key] = runnable
-                    out = runnable.invoke(neutral)
+                    out = runnable.invoke(provider_msgs)
+                    if _is_empty_response(out):
+                        usage = _extract_usage(out)
+                        finish = (getattr(out, "response_metadata", None) or {}).get("finish_reason")
+                        raise ValueError(
+                            f"Empty model response (finish_reason={finish or 'unknown'}, output_tokens={usage.get('output_tokens', 0)})"
+                        )
                     self._cooldowns.pop((spec.provider, spec.model_name), None)
                     self._sticky[(corr_id, role)] = (spec.provider, spec.model_name)
                     if len(self._sticky) > 200:

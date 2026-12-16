@@ -759,11 +759,20 @@ def _resolve_dock_and_slot(
 
 
 def _prep_act11(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
-    dlv, err = _resolve_delivery_row(conn, clock, p.get("delivery_id"), require_unscheduled=not bool(p.get("reschedule")))
+    dlv, err = _resolve_delivery_row(
+        conn, clock, p.get("delivery_id"),
+        exclude_statuses=("RECEIVED", "CANCELLED", "ARRIVED", "UNLOADING"),
+        require_unscheduled=not bool(p.get("reschedule")),
+    )
     if err:
         return err
     if dlv["status"] in ("RECEIVED", "CANCELLED"):
         return _invalid(f"Delivery {dlv['delivery_id']} is already {dlv['status']}.")
+    if dlv["status"] in ("ARRIVED", "UNLOADING"):
+        return _invalid(
+            f"Delivery {dlv['delivery_id']} is already {dlv['status']} at the dock; no dock appointment is needed "
+            "(use ACT-12 to assign unloading or ACT-29 to complete unloading)."
+        )
 
     warnings: list[str] = []
     auto_picked: list[str] = []
@@ -834,11 +843,18 @@ def _prep_act12(conn: sqlite3.Connection, clock: Clock, p: dict) -> dict:
         return _invalid(f"Delivery {dlv['delivery_id']} is already {dlv['status']}.")
 
     dup = conn.execute(
-        "SELECT task_id FROM task_task WHERE task_type='UNLOADING_RECEIPT' AND target_key=? AND status IN ('OPEN','IN_PROGRESS','BLOCKED')",
+        "SELECT t.task_id, s.full_name AS owner_name "
+        "FROM task_task t LEFT JOIN hr_staff s ON s.staff_id=t.owner_id "
+        "WHERE t.task_type='UNLOADING_RECEIPT' AND t.target_key=? AND t.status IN ('OPEN','IN_PROGRESS','BLOCKED')",
         (dlv["delivery_id"],),
     ).fetchone()
     if dup:
-        return _conflict(f"Delivery {dlv['delivery_id']} already has open unloading task {dup['task_id']}.", existing_ref=dup["task_id"])
+        owner_txt = f" (assigned to {dup['owner_name']})" if dup["owner_name"] else ""
+        return _conflict(
+            f"Delivery {dlv['delivery_id']} already has open unloading task {dup['task_id']}{owner_txt}. "
+            "Use ACT-27 (mode='REASSIGN') to assign someone else, or ACT-29 (CLOSE) if unloading is finished.",
+            existing_ref=dup["task_id"],
+        )
 
     due_at, err = _resolve_due(clock, p.get("due_at"))
     if err:

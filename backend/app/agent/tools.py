@@ -197,9 +197,9 @@ def select_execution_tools(execution_tools: list[Any], scope: str | None, has_in
         return base
     common = {"tool_lookup_records", "tool_get_conversation_lists", "tool_resolve_staff"}
     scope_map = {
-        "inbound": common | {"tool_inbound_deliveries", "prepare_dock_or_handover", "prepare_warehouse_task", "prepare_stock_control_request", "prepare_record_update_or_close", "prepare_outbox_message", "prepare_batch_actions"},
-        "outbound": common | {"tool_outbound_orders", "tool_inventory_and_bins", "prepare_dock_or_handover", "prepare_warehouse_task", "prepare_order_priority", "prepare_record_update_or_close", "prepare_outbox_message", "prepare_batch_actions"},
-        "stock": common | {"tool_inventory_and_bins", "tool_stock_age_and_expiry", "prepare_warehouse_task", "prepare_stock_control_request", "prepare_record_update_or_close", "prepare_batch_actions"},
+        "inbound": common | {"tool_inbound_deliveries", "prepare_dock_or_handover", "prepare_warehouse_task", "prepare_stock_control_request", "prepare_workforce_or_ticket", "prepare_record_update_or_close", "prepare_outbox_message", "prepare_batch_actions"},
+        "outbound": common | {"tool_outbound_orders", "tool_inventory_and_bins", "prepare_dock_or_handover", "prepare_warehouse_task", "prepare_order_priority", "prepare_workforce_or_ticket", "prepare_record_update_or_close", "prepare_outbox_message", "prepare_batch_actions"},
+        "stock": common | {"tool_inventory_and_bins", "tool_stock_age_and_expiry", "prepare_warehouse_task", "prepare_stock_control_request", "prepare_workforce_or_ticket", "prepare_record_update_or_close", "prepare_batch_actions"},
         "workforce_ticket": common | {"tool_staffing_and_workload", "prepare_workforce_or_ticket", "prepare_record_update_or_close", "prepare_batch_actions"},
         "comms": common | {"tool_inbound_deliveries", "tool_outbound_orders", "prepare_outbox_message", "prepare_batch_actions"},
     }

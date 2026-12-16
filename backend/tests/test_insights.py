@@ -146,3 +146,29 @@ def test_staff_resolution_ravi_ambiguity_and_fefo_order(conn, clock):
     assert dlv_lk["status"] == "ok" and "Malabar Beverages" in dlv_lk["records"][0]["supplier_name"]
     ord_lk = lookup_records(conn, clock, "order", "Kalyan Mart")
     assert ord_lk["status"] == "ok" and "Kalyan Mart" in ord_lk["records"][0]["customer_name"]
+
+
+def test_ins10_does_not_recommend_act12_when_unloading_task_already_open(conn, clock):
+    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+    arrived = conn.execute(
+        "SELECT delivery_id FROM tms_delivery WHERE status='ARRIVED' AND expected_at < ? LIMIT 1",
+        (clock.now_iso(),),
+    ).fetchone()
+    assert arrived is not None
+    dlv_id = arrived["delivery_id"]
+
+    # Ensure an open UNLOADING_RECEIPT task exists on that arrived delivery
+    if not conn.execute(
+        "SELECT 1 FROM task_task WHERE task_type='UNLOADING_RECEIPT' AND target_key=? AND status='OPEN'",
+        (dlv_id,),
+    ).fetchone():
+        conn.execute(
+            "INSERT INTO task_task VALUES ('TSK-000999','UNLOADING_RECEIPT','Unload test','EMP-09','NORMAL',?,'OPEN',50,?,?,NULL,'MANAGER',?,NULL)",
+            (clock.now_iso(), dlv_id, dlv_id, clock.now_iso()),
+        )
+
+    i10 = ins_10_operational_priorities(conn, clock)
+    item = next((it for it in i10["items"] if it["source_insight"] == "INS-01" and it["target_id"] == dlv_id), None)
+    assert item is not None
+    assert item["recommended_action"] == "ACT-29 / ACT-27"
+    assert "already open" in item["reason"].lower()

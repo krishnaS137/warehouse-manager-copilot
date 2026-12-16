@@ -801,3 +801,171 @@ def test_chat_supplied_email_cannot_override_or_mutate_contacts(conn, tmp_path):
     assert res["status"] == "ok" and res["preview"] is None
     assert "verified email" in res["reply"].lower() or "cannot update" in res["reply"].lower()
     assert conn.execute("SELECT email FROM tms_contact WHERE contact_id='SUP-06'").fetchone()[0] is None
+
+
+def test_gateway_503_empty_response_failover_and_gemini_thought_signature(conn, clock, tmp_path):
+    import time
+
+    from app.agent.gateway import clear_provider_cooldowns
+
+    clear_provider_cooldowns()
+    counts = {"503": 0, "empty": 0, "live": 0}
+    seen_msgs: dict[str, list[Any]] = {}
+
+    def fail_503(_msgs):
+        counts["503"] += 1
+        raise RuntimeError("503 UNAVAILABLE: model experiencing high demand")
+
+    def ret_empty(_msgs):
+        counts["empty"] += 1
+        return AIMessage(
+            content="",
+            tool_calls=[],
+            usage_metadata={"input_tokens": 100, "output_tokens": 0, "total_tokens": 100},
+        )
+
+    def ok_live(msgs):
+        counts["live"] += 1
+        seen_msgs["live"] = msgs
+        return AIMessage(content="Recovered answer.")
+
+    settings = Settings(
+        db_path=str(tmp_path / "wh.db"),
+        checkpoint_db_path=str(tmp_path / "ckpt.db"),
+        timezone="Asia/Kolkata",
+        clock_override="",
+        gemini_api_key="",
+        gemini_model="m1",
+        gemini_fallback_model="m2",
+        groq_api_key="",
+        groq_model="q1",
+        max_provider_attempts=3,
+        provider_cooldown_sec=60,
+    )
+
+    sig_msg = AIMessage(
+        content=[{"type": "thinking", "thinking": "check delivery"}, {"type": "text", "text": ""}],
+        tool_calls=[{"name": "tool_inbound_deliveries", "args": {}, "id": "tc1", "type": "tool_call"}],
+        additional_kwargs={"__gemini_function_call_thought_signatures__": {"tc1": "sig_abc"}},
+        response_metadata={"model_provider": "google_genai"},
+    )
+
+    gw_gem = ModelGateway(
+        settings,
+        [
+            ProviderSpec("gemini", "g-503", ScriptedModel(fail_503, fail_503)),
+            ProviderSpec("gemini", "g-empty", ScriptedModel(ret_empty, ret_empty)),
+            ProviderSpec("gemini", "g-live", ScriptedModel(ok_live, ok_live)),
+        ],
+    )
+    out = gw_gem.invoke_with_tools(conn, clock, "c-sig", "EXECUTION", [], [sig_msg], time.monotonic() + 30)
+    assert out.content == "Recovered answer."
+    # 503 and empty 0-token response both fail fast (1 attempt each, no redundant retry)
+    assert counts == {"503": 1, "empty": 1, "live": 1}
+    preserved_ai = seen_msgs["live"][0]
+    assert preserved_ai.additional_kwargs["__gemini_function_call_thought_signatures__"] == {"tc1": "sig_abc"}
+    assert isinstance(preserved_ai.content, list)
+
+    # Non-Gemini fallback sanitizes Gemini thinking blocks and signature kwargs cleanly
+    seen_groq: list[Any] = []
+
+    def ok_groq(msgs):
+        seen_groq.extend(msgs)
+        return AIMessage(content="Groq answer.")
+
+    gw_groq = ModelGateway(settings, [ProviderSpec("groq", "q-live", ScriptedModel(ok_groq, ok_groq))])
+    gw_groq.invoke_with_tools(conn, clock, "c-groq", "EXECUTION", [], [sig_msg], time.monotonic() + 30)
+    assert seen_groq[0].additional_kwargs == {}
+    assert isinstance(seen_groq[0].content, str)
+    clear_provider_cooldowns()
+
+
+def test_inbound_scope_includes_reassign_and_tool_loop_recovers_from_empty_and_schema_errors(conn, tmp_path):
+    from datetime import datetime, timezone
+
+    from app.agent.tools import build_toolsets, select_execution_tools
+    from app.clock import Clock
+    from app.config import load_settings
+
+    day_clock = Clock(fixed=datetime(2026, 12, 16, 11, 0, tzinfo=timezone.utc), tz="Asia/Kolkata")
+    seed_database(conn, day_clock, days=21, profile="demo", rng_seed=42)
+
+    # 1. Task-bearing scopes include prepare_workforce_or_ticket (ACT-27) so open tasks can be reassigned
+    _, exec_tools, _ = build_toolsets(conn, day_clock, "conv-s", "corr-s", {"displayed_lists": [], "recent_refs": [], "focus": None})
+    for scope in ("inbound", "outbound", "stock", "workforce_ticket"):
+        names = {t.name for t in select_execution_tools(exec_tools, scope, has_insights=False)}
+        assert "prepare_workforce_or_ticket" in names
+
+    # 2. If inbound ACT-12 hits conflict -> ACT-29 fails -> model fails over / returns empty on final step,
+    #    _run_tool_loop recovers with real failure reason instead of generic "couldn't generate a response"
+    dlv_id = conn.execute("SELECT delivery_id FROM tms_delivery WHERE status='ARRIVED' LIMIT 1").fetchone()[0]
+    if not conn.execute("SELECT 1 FROM task_task WHERE task_type='UNLOADING_RECEIPT' AND target_key=? AND status='OPEN'", (dlv_id,)).fetchone():
+        conn.execute(
+            "INSERT INTO task_task VALUES ('TSK-000099','UNLOADING_RECEIPT','Unload ARRIVED','EMP-09','NORMAL','2026-12-16T09:00:00Z','OPEN',60,?, ?,NULL,'MANAGER','2026-12-16T08:00:00Z',NULL)",
+            (dlv_id, dlv_id),
+        )
+
+    def struct_router(_msgs):
+        return CoordinatorDecision(route="execution", goal="Assign unloading", execution_scope="inbound")
+
+    step_calls = {"n": 0}
+
+    def tricky_agent(msgs):
+        step_calls["n"] += 1
+        if step_calls["n"] == 1:
+            return AIMessage(content="", tool_calls=[{"name": "prepare_warehouse_task", "args": {"action_code": "ACT-12", "delivery_id": dlv_id}, "id": "t1", "type": "tool_call"}])
+        if step_calls["n"] == 2:
+            # Malformed tool call with invalid JSON should trigger retry hint rather than silent empty return
+            return AIMessage(
+                content="",
+                tool_calls=[],
+                invalid_tool_calls=[{"name": "prepare_workforce_or_ticket", "args": "{bad json", "id": "t_bad", "error": "JSONDecodeError"}],
+            )
+        # Hallucinating "I have prepared" when no preview exists must be replaced by real failure reason
+        return AIMessage(content="I have prepared the action preview. Please approve, edit, or reject.")
+
+    settings = _test_settings(tmp_path)
+    gw = ModelGateway(settings, [ProviderSpec("mock", "m1", ScriptedModel(struct_router, tricky_agent))])
+    res = run_chat_turn(conn, day_clock, settings, gw, "conv-empty-guard", "Assign unloading for Konkan Dairy Co-op")
+    assert res["status"] == "ok" and res["preview"] is None
+    assert "already has open unloading task" in res["reply"]
+    assert "i have prepared" not in res["reply"].lower()
+    assert step_calls["n"] >= 3
+
+    # 3. Schema ValidationError does not prematurely consume ACT-11 domain retries within max steps
+    dlv_sched = conn.execute("SELECT delivery_id FROM tms_delivery WHERE status='SCHEDULED' LIMIT 1").fetchone()[0]
+
+    def schema_then_domain_then_ok(msgs):
+        tool_msgs = [m for m in msgs if m.type == "tool"]
+        if len(tool_msgs) == 0:
+            # Missing required 'operation' -> Pydantic schema ValidationError
+            return AIMessage(content="", tool_calls=[{"name": "prepare_dock_or_handover", "args": {"delivery_id": dlv_sched}, "id": "s1", "type": "tool_call"}])
+        if len(tool_msgs) == 1:
+            # Domain invalid: past slot time
+            return AIMessage(content="", tool_calls=[{"name": "prepare_dock_or_handover", "args": {"operation": "ACT-11", "delivery_id": dlv_sched, "start_at": "today at 10:00 AM", "reschedule": True}, "id": "s2", "type": "tool_call"}])
+        if len(tool_msgs) == 2:
+            # Self-corrected: omit start_at -> auto-pick valid future slot
+            return AIMessage(content="", tool_calls=[{"name": "prepare_dock_or_handover", "args": {"operation": "ACT-11", "delivery_id": dlv_sched, "reschedule": True}, "id": "s3", "type": "tool_call"}])
+        return AIMessage(content="Prepared dock appointment preview.")
+
+    gw2 = ModelGateway(settings, [ProviderSpec("mock", "m1", ScriptedModel(struct_router, schema_then_domain_then_ok))])
+    res2 = run_chat_turn(conn, day_clock, settings, gw2, "conv-retry-split", "Reschedule dock appointment")
+    assert res2["status"] == "waiting_approval" and res2["preview"]["action_code"] == "ACT-11"
+
+    # 4. Config load_settings parses accidental CSV in GEMINI_MODEL / GROQ_MODEL cleanly
+    import os
+    old_gm, old_gms, old_qm = os.environ.get("GEMINI_MODEL"), os.environ.get("GEMINI_MODELS"), os.environ.get("GROQ_MODEL")
+    try:
+        os.environ["GEMINI_MODEL"] = "g-one,g-two"
+        os.environ["GEMINI_MODELS"] = ""
+        os.environ["GROQ_MODEL"] = "q-one,q-two"
+        cfg_csv = load_settings()
+        assert cfg_csv.gemini_model == "g-one"
+        assert cfg_csv.gemini_models == ("g-one", "g-two")
+        assert cfg_csv.groq_model == "q-one"
+    finally:
+        for k, v in (("GEMINI_MODEL", old_gm), ("GEMINI_MODELS", old_gms), ("GROQ_MODEL", old_qm)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v

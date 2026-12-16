@@ -74,16 +74,22 @@ def load_settings() -> Settings:
     db_path = _resolve_db_path(env("DB_PATH") or "warehouse.db")
     ckpt_default = ":memory:" if db_path == ":memory:" else str(Path(db_path).with_name("checkpoints.db"))
 
+    raw_gemini_model = _parse_csv(env("GEMINI_MODEL"))
     gemini_models = _parse_csv(env("GEMINI_MODELS"))
-    gemini_model = env("GEMINI_MODEL") or (gemini_models[0] if gemini_models else "gemini-3.5-flash")
+    if not gemini_models and len(raw_gemini_model) > 1:
+        gemini_models = raw_gemini_model
+    gemini_model = raw_gemini_model[0] if raw_gemini_model else (gemini_models[0] if gemini_models else "gemini-3.5-flash")
     gemini_fallback_model = env("GEMINI_FALLBACK_MODEL") or (
         gemini_models[1] if len(gemini_models) > 1 else "gemini-3.5-flash-lite"
     )
     if not gemini_models:
         gemini_models = tuple(dict.fromkeys(m for m in (gemini_model, gemini_fallback_model) if m))
 
+    raw_groq_model = _parse_csv(env("GROQ_MODEL"))
     groq_models = _parse_csv(env("GROQ_MODELS"))
-    groq_model = env("GROQ_MODEL") or (groq_models[0] if groq_models else "openai/gpt-oss-120b")
+    if not groq_models and len(raw_groq_model) > 1:
+        groq_models = raw_groq_model
+    groq_model = raw_groq_model[0] if raw_groq_model else (groq_models[0] if groq_models else "openai/gpt-oss-120b")
     if not groq_models:
         groq_models = (groq_model,) if groq_model else ()
 
