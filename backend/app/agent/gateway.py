@@ -32,6 +32,8 @@ _NON_RETRYABLE_MARKERS = (
     "deadline_exceeded",
     "timeout",
     "timed out",
+    "400",
+    "invalid_argument",
     "401",
     "403",
     "404",
@@ -55,6 +57,41 @@ def _is_quota_exhausted(exc: Exception) -> bool:
     """Return True for hard quota exhaustion (use a longer cooldown than transient blips)."""
     msg = f"{type(exc).__name__}: {exc}".lower()
     return "resource_exhausted" in msg or "exceeded your current quota" in msg
+
+
+def _is_connection_down(exc: Exception) -> bool:
+    """Return True for unreachable local/remote endpoints so they cool down longer."""
+    msg = f"{type(exc).__name__}: {exc}".lower()
+    return any(m in msg for m in ("connection error", "connecterror", "getaddrinfo", "connection refused"))
+
+
+def _extract_usage(msg: Any) -> dict[str, int]:
+    """Extract normalized token usage counts from LangChain AIMessage metadata when present."""
+    usage: dict[str, int] = {}
+    meta = getattr(msg, "usage_metadata", None)
+    if isinstance(meta, dict):
+        for k in ("input_tokens", "output_tokens", "total_tokens"):
+            val = meta.get(k)
+            if isinstance(val, (int, float)):
+                usage[k] = int(val)
+        details = meta.get("output_token_details")
+        if isinstance(details, dict) and isinstance(details.get("reasoning"), (int, float)):
+            usage["reasoning_tokens"] = int(details["reasoning"])
+    if not usage:
+        rmeta = getattr(msg, "response_metadata", None)
+        if isinstance(rmeta, dict):
+            tu = rmeta.get("token_usage") or rmeta.get("usage_metadata")
+            if isinstance(tu, dict):
+                in_t = tu.get("prompt_tokens") or tu.get("input_tokens") or tu.get("prompt_token_count")
+                out_t = tu.get("completion_tokens") or tu.get("output_tokens") or tu.get("candidates_token_count")
+                tot_t = tu.get("total_tokens") or tu.get("total_token_count")
+                if isinstance(in_t, (int, float)):
+                    usage["input_tokens"] = int(in_t)
+                if isinstance(out_t, (int, float)):
+                    usage["output_tokens"] = int(out_t)
+                if isinstance(tot_t, (int, float)):
+                    usage["total_tokens"] = int(tot_t)
+    return usage
 
 
 def _is_non_retryable(exc: Exception) -> bool:
@@ -122,6 +159,7 @@ class ModelGateway:
         self.settings = settings
         self._providers = providers if providers is not None else self._build_default_providers(settings)
         self._cooldowns: dict[tuple[str, str], float] = _PROVIDER_COOLDOWNS if providers is None else {}
+        self._bound_cache: dict[tuple[Any, ...], Any] = {}
 
     @staticmethod
     def _build_default_providers(settings: Settings) -> list[ProviderSpec]:
@@ -131,38 +169,53 @@ class ModelGateway:
                 raise ImportError("langchain-openai is required when LLM_BASE_URL is configured.")
             for model_id in settings.llm_models:
                 if model_id and all((s.provider, s.model_name) != ("openai_compat", model_id) for s in specs):
-                    client = ChatOpenAI(
-                        model=model_id,
-                        base_url=settings.llm_base_url,
-                        api_key=settings.llm_api_key or "omniroute",
-                        temperature=0,
-                        timeout=settings.model_timeout_sec,
-                        max_retries=0,
-                    )
+                    kwargs: dict[str, Any] = {
+                        "model": model_id,
+                        "base_url": settings.llm_base_url,
+                        "api_key": settings.llm_api_key or "omniroute",
+                        "temperature": 0,
+                        "timeout": settings.model_timeout_sec,
+                        "max_retries": 0,
+                    }
+                    if settings.max_output_tokens > 0:
+                        kwargs["max_tokens"] = settings.max_output_tokens
+                    client = ChatOpenAI(**kwargs)
                     specs.append(ProviderSpec("openai_compat", model_id, client))
         if settings.gemini_api_key:
             gem_list = settings.gemini_models or (settings.gemini_model, settings.gemini_fallback_model)
             for model_id in gem_list:
                 if model_id and all((s.provider, s.model_name) != ("gemini", model_id) for s in specs):
                     # Omit temperature on Gemini 3.5+ so fixed defaults do not emit warnings
-                    client = ChatGoogleGenerativeAI(
-                        model=model_id,
-                        google_api_key=settings.gemini_api_key,
-                        timeout=settings.model_timeout_sec,
-                        max_retries=0,
-                    )
+                    kwargs = {
+                        "model": model_id,
+                        "google_api_key": settings.gemini_api_key,
+                        "timeout": settings.model_timeout_sec,
+                        "max_retries": 0,
+                    }
+                    if settings.gemini_thinking_budget >= 0 and "flash-lite" not in model_id.lower():
+                        kwargs["thinking_budget"] = settings.gemini_thinking_budget
+                    if settings.max_output_tokens > 0:
+                        kwargs["max_output_tokens"] = settings.max_output_tokens
+                    client = ChatGoogleGenerativeAI(**kwargs)
                     specs.append(ProviderSpec("gemini", model_id, client))
         if settings.groq_api_key:
             groq_list = settings.groq_models or ((settings.groq_model,) if settings.groq_model else ())
             for model_id in groq_list:
                 if model_id and all((s.provider, s.model_name) != ("groq", model_id) for s in specs):
-                    client = ChatGroq(
-                        model=model_id,
-                        api_key=settings.groq_api_key,
-                        temperature=0,
-                        timeout=settings.model_timeout_sec,
-                        max_retries=0,
-                    )
+                    kwargs = {
+                        "model": model_id,
+                        "api_key": settings.groq_api_key,
+                        "temperature": 0,
+                        "timeout": settings.model_timeout_sec,
+                        "max_retries": 0,
+                    }
+                    if settings.max_output_tokens > 0:
+                        kwargs["max_tokens"] = settings.max_output_tokens
+                    if settings.groq_reasoning_effort and any(
+                        tag in model_id.lower() for tag in ("gpt-oss", "qwen", "deepseek", "r1")
+                    ):
+                        kwargs["reasoning_effort"] = settings.groq_reasoning_effort
+                    client = ChatGroq(**kwargs)
                     specs.append(ProviderSpec("groq", model_id, client))
         return specs
 
@@ -176,8 +229,17 @@ class ModelGateway:
         outcome: str,
         duration_ms: int,
         error: str | None = None,
+        usage: dict[str, int] | None = None,
     ) -> None:
-        detail = {"role": role, "provider": spec.provider, "model": spec.model_name, "outcome": outcome, "duration_ms": duration_ms}
+        detail: dict[str, Any] = {
+            "role": role,
+            "provider": spec.provider,
+            "model": spec.model_name,
+            "outcome": outcome,
+            "duration_ms": duration_ms,
+        }
+        if usage:
+            detail.update(usage)
         if error:
             detail["error"] = error[:240]
         try:
@@ -186,13 +248,36 @@ class ModelGateway:
         except Exception:
             pass
 
-    def _ordered_providers(self, preferred: tuple[str, str] | None = None) -> list[ProviderSpec]:
+    def _ordered_providers(
+        self,
+        preferred: tuple[str, str] | None = None,
+        role: str | None = None,
+    ) -> list[ProviderSpec]:
         if self.settings.provider_cooldown_sec <= 0:
             ordered = list(self._providers)
         else:
             now = time.monotonic()
             ready = [s for s in self._providers if self._cooldowns.get((s.provider, s.model_name), 0.0) <= now]
             ordered = ready if ready else sorted(self._providers, key=lambda s: self._cooldowns.get((s.provider, s.model_name), 0.0))
+
+        # Route lightweight COORDINATOR classification to fast/lite models when configured
+        if role == "COORDINATOR" and preferred is None and len(ordered) > 1:
+            coord_models = self.settings.coordinator_models
+            if coord_models:
+                prioritized = [s for m in coord_models for s in ordered if s.model_name == m]
+                if prioritized:
+                    ordered = prioritized + [s for s in ordered if s not in prioritized]
+            elif self.settings.gemini_fallback_model:
+                fb_specs = [
+                    s for s in ordered
+                    if s.provider == "gemini" and s.model_name == self.settings.gemini_fallback_model
+                ]
+                if fb_specs:
+                    first_gem_idx = next((i for i, s in enumerate(ordered) if s.provider == "gemini"), None)
+                    if first_gem_idx is not None:
+                        rest = [s for s in ordered if s not in fb_specs]
+                        ordered = rest[:first_gem_idx] + fb_specs + rest[first_gem_idx:]
+
         if preferred is not None:
             pref_matches = [s for s in ordered if (s.provider, s.model_name) == preferred]
             if pref_matches:
@@ -204,6 +289,8 @@ class ModelGateway:
             dur = self.settings.provider_cooldown_sec
             if exc is not None and _is_quota_exhausted(exc):
                 dur = max(dur, 300)
+            elif exc is not None and _is_connection_down(exc):
+                dur = max(dur, 180)
             self._cooldowns[(spec.provider, spec.model_name)] = time.monotonic() + dur
 
     def _run_with_fallback(
@@ -212,6 +299,7 @@ class ModelGateway:
         clock: Clock,
         corr_id: str,
         role: str,
+        cache_key: Any,
         fn_builder: Any,
         messages: list[BaseMessage],
         deadline: float,
@@ -223,20 +311,30 @@ class ModelGateway:
         last_err: Exception | None = None
         if not hasattr(self, "_sticky"):
             self._sticky: dict[tuple[str, str], tuple[str, str]] = {}
+        if not hasattr(self, "_bound_cache"):
+            self._bound_cache = {}
         preferred = self._sticky.get((corr_id, role))
-        for spec in self._ordered_providers(preferred=preferred):
+        for spec in self._ordered_providers(preferred=preferred, role=role):
             for attempt in range(max(1, self.settings.max_provider_attempts)):
                 if time.monotonic() >= deadline:
                     raise ModelUnavailableError("Request run budget exceeded while calling models.")
                 t0 = time.monotonic()
                 try:
-                    runnable = fn_builder(spec)
+                    full_key = (id(spec.client), spec.provider, spec.model_name, cache_key)
+                    runnable = self._bound_cache.get(full_key)
+                    if runnable is None:
+                        runnable = fn_builder(spec)
+                        self._bound_cache[full_key] = runnable
                     out = runnable.invoke(neutral)
                     self._cooldowns.pop((spec.provider, spec.model_name), None)
                     self._sticky[(corr_id, role)] = (spec.provider, spec.model_name)
                     if len(self._sticky) > 200:
                         self._sticky.pop(next(iter(self._sticky)))
-                    self._audit_call(conn, clock, corr_id, role, spec, "OK", int((time.monotonic() - t0) * 1000))
+                    self._audit_call(
+                        conn, clock, corr_id, role, spec, "OK",
+                        int((time.monotonic() - t0) * 1000),
+                        usage=_extract_usage(out),
+                    )
                     return out
                 except Exception as exc:
                     last_err = exc
@@ -270,7 +368,7 @@ class ModelGateway:
                     return spec.client.with_structured_output(schema)
             return spec.client.with_structured_output(schema)
 
-        return self._run_with_fallback(conn, clock, corr_id, role, _build, messages, deadline)
+        return self._run_with_fallback(conn, clock, corr_id, role, ("struct", schema), _build, messages, deadline)
 
     def invoke_with_tools(
         self,
@@ -282,6 +380,7 @@ class ModelGateway:
         messages: list[BaseMessage],
         deadline: float,
     ) -> AIMessage:
+        cache_key = ("tools", tuple(getattr(t, "name", str(t)) for t in tools))
         return self._run_with_fallback(
-            conn, clock, corr_id, role, lambda spec: spec.client.bind_tools(tools), messages, deadline
+            conn, clock, corr_id, role, cache_key, lambda spec: spec.client.bind_tools(tools), messages, deadline
         )

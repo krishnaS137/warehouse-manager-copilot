@@ -29,6 +29,12 @@ def _parse_csv(raw: str | None) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _parse_bool(raw: str | None, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class Settings:
     db_path: str
@@ -50,6 +56,12 @@ class Settings:
     llm_api_key: str = ""
     llm_models: tuple[str, ...] = ()
     provider_cooldown_sec: int = 60
+    gemini_thinking_budget: int = 0
+    groq_reasoning_effort: str = "low"
+    max_output_tokens: int = 1024
+    coordinator_models: tuple[str, ...] = ()
+    enable_fast_router: bool = True
+    compact_tool_outputs: bool = True
 
 
 def load_settings() -> Settings:
@@ -76,6 +88,7 @@ def load_settings() -> Settings:
         groq_models = (groq_model,) if groq_model else ()
 
     llm_models = _parse_csv(env("LLM_MODELS") or env("LLM_MODEL"))
+    coordinator_models = _parse_csv(env("COORDINATOR_MODELS") or env("COORDINATOR_MODEL"))
 
     return Settings(
         db_path=db_path,
@@ -97,4 +110,10 @@ def load_settings() -> Settings:
         llm_api_key=(env("LLM_API_KEY") or "").strip(),
         llm_models=llm_models,
         provider_cooldown_sec=int(env("PROVIDER_COOLDOWN_SEC") or "60"),
+        gemini_thinking_budget=int(env("GEMINI_THINKING_BUDGET") or "0"),
+        groq_reasoning_effort=(env("GROQ_REASONING_EFFORT") or "low").strip(),
+        max_output_tokens=int(env("LLM_MAX_OUTPUT_TOKENS") or "1024"),
+        coordinator_models=coordinator_models,
+        enable_fast_router=_parse_bool(env("ENABLE_FAST_ROUTER"), True),
+        compact_tool_outputs=_parse_bool(env("COMPACT_TOOL_OUTPUTS"), True),
     )

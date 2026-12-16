@@ -1,0 +1,104 @@
+:root {
+  color-scheme: light;
+
+  /* ── Layer 1: Primitive Palette ── */
+  --slate-50: #f8f9fb;
+  --slate-100: #f4f5f7;
+  --slate-150: #eef1f5;
+  --slate-200: #e2e6ec;
+  --slate-300: #cbd2dc;
+  --slate-400: #94a3b8;
+  --slate-600: #475569;
+  --slate-700: #334155;
+  --slate-800: #1e293b;
+  --slate-900: #111827;
+  --slate-950: #0f172a;
+
+  --cobalt-50: #eff6ff;
+  --cobalt-100: #dbeafe;
+  --cobalt-200: #bfdbfe;
+  --cobalt-700: #1d4ed8;
+  --cobalt-800: #1e40af;
+
+  --emerald-50: #ecfdf5;
+  --emerald-200: #a7f3d0;
+  --emerald-700: #047857;
+  --emerald-800: #065f46;
+
+  --amber-50: #fffbeb;
+  --amber-200: #fde68a;
+  --amber-600: #d97706;
+  --amber-800: #92400e;
+
+  --crimson-50: #fef2f2;
+  --crimson-200: #fecaca;
+  --crimson-700: #b91c1c;
+  --crimson-800: #991b1b;
+
+  /* ── Layer 2: Semantic Tokens ── */
+  --bg-canvas: var(--slate-100);
+  --bg-surface: #ffffff;
+  --bg-subtle: var(--slate-50);
+  --bg-muted: var(--slate-150);
+
+  --rail-bg: var(--slate-900);
+  --rail-surface: var(--slate-800);
+  --rail-ink: #f8fafc;
+  --rail-muted: var(--slate-400);
+  --rail-border: rgba(255, 255, 255, 0.1);
+
+  --ink-primary: var(--slate-950);
+  --ink-secondary: var(--slate-700);
+  --ink-muted: var(--slate-600);
+
+  --border-subtle: var(--slate-200);
+  --border-strong: var(--slate-300);
+
+  --accent-primary: var(--cobalt-700);
+  --accent-primary-hover: var(--cobalt-800);
+  --accent-tint: var(--cobalt-50);
+  --accent-border: var(--cobalt-200);
+
+  --ok-bg: var(--emerald-50);
+  --ok-ink: var(--emerald-800);
+  --ok-bd: var(--emerald-200);
+  --ok-solid: var(--emerald-700);
+  --ok-solid-hover: var(--emerald-800);
+
+  --warn-bg: var(--amber-50);
+  --warn-ink: var(--amber-800);
+  --warn-bd: var(--amber-200);
+  --warn-solid: var(--amber-600);
+
+  --danger-bg: var(--crimson-50);
+  --danger-ink: var(--crimson-800);
+  --danger-bd: var(--crimson-200);
+  --danger-solid: var(--crimson-700);
+  --danger-solid-hover: var(--crimson-800);
+
+  /* ── Typography ── */
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* ── Spacing Scale (4px base) ── */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  /* ── Radii & Elevation ── */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --shadow-elevated: 0 10px 28px -6px rgba(15, 23, 42, 0.12), 0 2px 6px -1px rgba(15, 23, 42, 0.06);
+  --focus-outline: 2px solid var(--accent-primary);
+
+  /* ── Motion Curves ── */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}

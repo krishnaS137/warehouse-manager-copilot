@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import Any
 
-from app.actions import ACTIONS, read_back_entity
+from app.actions import ACTIONS, read_back_entity, validate_action_params
 from app.clock import Clock
 from app.db import apply_clock, audit, maybe_fail, next_id, transaction
 
@@ -62,6 +62,8 @@ def _humanize_preview_value(conn: sqlite3.Connection, key: str, value: Any) -> t
         return ("Inbound Delivery", f"{row['supplier_name']} delivery" if row else "Inbound delivery")
     if key == "carrier_id" or key == "recipient_id":
         row = conn.execute("SELECT name FROM tms_contact WHERE contact_id=?", (str(value),)).fetchone()
+        if not row and key == "recipient_id":
+            row = conn.execute("SELECT full_name AS name FROM hr_staff WHERE staff_id=?", (str(value),)).fetchone()
         return ("Carrier" if key == "carrier_id" else "Recipient", row["name"] if row else str(value))
     if key == "dock_id":
         s = str(value)
@@ -99,10 +101,96 @@ def _humanize_preview_value(conn: sqlite3.Connection, key: str, value: Any) -> t
                 r = conn.execute("SELECT name FROM wms_sku WHERE sku_id=?", (str(sname),)).fetchone()
                 sname = r["name"] if r else str(sname)
                 qty = it.get("qty")
-                parts.append(f"{sname} ({qty} units)" if qty is not None else sname)
+                src_b = it.get("source_bin_id")
+                dst_b = it.get("pick_bin_id")
+                loc_txt = f" ({src_b} -> {dst_b})" if (src_b and dst_b) else ""
+                parts.append(f"{sname}: {qty} units{loc_txt}" if qty is not None else sname)
         return ("Products", ", ".join(parts))
+    if key == "lines" and isinstance(value, list):
+        parts = []
+        for it in value:
+            if isinstance(it, dict):
+                r = conn.execute("SELECT name FROM wms_sku WHERE sku_id=?", (str(it.get("sku_id", "")),)).fetchone()
+                sname = r["name"] if r else "product"
+                parts.append(f"{sname}: {it.get('qty')}u ({it.get('from_loc')} -> {it.get('to_loc')})")
+        return ("Move Lines", "; ".join(parts))
+    if key == "batch_changes" and isinstance(value, list):
+        parts = [f"Batch #{i}: {int(ch['qty_change']):+d} units" for i, ch in enumerate(value, start=1) if isinstance(ch, dict) and "qty_change" in ch]
+        return ("Batch Adjustments", ", ".join(parts))
+    if key == "received_lines" and isinstance(value, list):
+        parts = [f"Line {ln.get('line_no')}: {ln.get('received_qty')} received" for ln in value if isinstance(ln, dict)]
+        return ("Received Quantities", ", ".join(parts))
+    if key == "counted_bins" and isinstance(value, list):
+        parts = [f"{cb.get('bin_id')}: {cb.get('counted_qty')} counted" for cb in value if isinstance(cb, dict)]
+        return ("Counted Bins", ", ".join(parts))
+    if key == "picked_lines" and isinstance(value, list):
+        parts = [f"Line {pl.get('line_no')}: {pl.get('qty')}u from {pl.get('source_bin_id')}" for pl in value if isinstance(pl, dict)]
+        return ("Picked Lines", ", ".join(parts))
     if key == "actions" and isinstance(value, list):
-        return ("Included Actions", f"{len(value)} actions combined in this preview")
+        action_names = {
+            "ACT-11": "Schedule Dock Appointment",
+            "ACT-12": "Unload & Receive Delivery",
+            "ACT-13": "Log Delivery Discrepancy",
+            "ACT-14": "Assign Quality Inspection",
+            "ACT-15": "Assign Putaway",
+            "ACT-16": "Replenish Pick Bin",
+            "ACT-17": "Assign Cycle Count",
+            "ACT-18": "Stock Adjustment",
+            "ACT-19": "Quarantine / Disposal",
+            "ACT-20": "Stock Transfer",
+            "ACT-21": "Assign Order Picking",
+            "ACT-22": "Reprioritise Order",
+            "ACT-23": "Assign Order Packing",
+            "ACT-24": "Book Dispatch & Loading",
+            "ACT-25": "Shipment Handover",
+            "ACT-26": "Inspect Return",
+            "ACT-27": "Shift Coverage / Reassign",
+            "ACT-28": "Raise Safety/Maint Ticket",
+            "ACT-29": "Update / Close Record",
+            "ACT-30": "Send Daily Summary",
+            "EXT-01": "Message Supplier / Carrier",
+        }
+        parts = []
+        for idx, act in enumerate(value, start=1):
+            if not isinstance(act, dict):
+                continue
+            code = str(act.get("action_code") or "")
+            pr = act.get("params") or {}
+            subject_lbl = ""
+            if pr.get("sku_id"):
+                r = conn.execute("SELECT name FROM wms_sku WHERE sku_id=?", (str(pr["sku_id"]),)).fetchone()
+                subject_lbl = r["name"] if r else str(pr["sku_id"])
+            elif pr.get("delivery_id"):
+                r = conn.execute(
+                    "SELECT s.name AS supplier_name FROM tms_delivery d JOIN tms_contact s ON s.contact_id=d.supplier_id WHERE d.delivery_id=?",
+                    (str(pr["delivery_id"]),),
+                ).fetchone()
+                subject_lbl = f"{r['supplier_name']} delivery" if r else "Inbound delivery"
+            elif pr.get("order_id"):
+                r = conn.execute(
+                    "SELECT c.name AS customer_name FROM erp_order o JOIN erp_customer c ON c.customer_id=o.customer_id WHERE o.order_id=?",
+                    (str(pr["order_id"]),),
+                ).fetchone()
+                subject_lbl = f"{r['customer_name']} order" if r else "Customer order"
+            elif pr.get("recipient_id"):
+                r = conn.execute("SELECT name FROM tms_contact WHERE contact_id=?", (str(pr["recipient_id"]),)).fetchone()
+                subject_lbl = f"to {r['name']}" if r else ""
+            qty = pr.get("qty")
+            op = pr.get("operator") or pr.get("owner") or pr.get("new_owner")
+            op_name = ""
+            if op:
+                r_op = conn.execute("SELECT full_name FROM hr_staff WHERE staff_id=?", (str(op),)).fetchone()
+                op_name = r_op["full_name"] if r_op else str(op)
+            title = action_names.get(code, code)
+            seg = f"{idx}. {title}"
+            if subject_lbl:
+                seg += f": {subject_lbl}"
+            if qty is not None:
+                seg += f" ({qty} units)"
+            if op_name:
+                seg += f" — {op_name}"
+            parts.append(seg)
+        return ("Included Actions", "\n".join(parts) if parts else f"{len(value)} actions combined in this preview")
     if key in ("reschedule_apt_id", "batch_id", "cnt_id"):
         return None
     label_map = {
@@ -202,7 +290,8 @@ def _scrub_preview_text(conn: sqlite3.Connection, text: str) -> str:
     out = re.sub(r"\bSO-\d+\b", _rep_ord, out)
     out = re.sub(r"\bDLV-\d+\b", _rep_dlv, out)
     out = re.sub(r"\bLOT-[A-Z0-9-]+\b", _rep_lot, out)
-    out = re.sub(r"\b(?:CAR|SUP)-\d+\b", _rep_contact, out)
+    out = re.sub(r"\bx\s+of\s+", "x ", out)
+    out = re.sub(r"\b(?:CAR|SUP|OPS)-\d+\b", _rep_contact, out)
     out = re.sub(r"\bDOCK-\d+\b", _rep_dock, out)
     out = re.sub(r"\b(?:PCK|RSV|QTN|STG|DMG|HLD|EXP|RTN)-[A-Z0-9-]+\b", _rep_bin, out)
     out = re.sub(r"\bWH-01\b", "main warehouse", out)
@@ -281,6 +370,10 @@ def prepare_preview(
             "reason": "Another preview is already pending approval in this conversation. Approve, reject, or edit it first.",
             "existing_preview": existing,
         }
+
+    email_err = validate_action_params(raw_params)
+    if email_err:
+        return email_err
 
     spec = ACTIONS[action_code]
     prep = spec.prepare(conn, clock, raw_params)

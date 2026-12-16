@@ -134,3 +134,15 @@ def test_staff_resolution_ravi_ambiguity_and_fefo_order(conn, clock):
     assert ghee_batches_by_name["status"] == "ok" and ghee_batches_by_name["records"][0]["sku_id"] == "SKU-1019"
     assert lookup_records(conn, clock, "staff", "Ravi")["count"] >= 1
     assert lookup_records(conn, clock, "sku", "NONEXISTENT_XYZ")["status"] == "empty"
+
+    # Relative dates in insights and enriched delivery/order lookup by partner name
+    ins1_tmrw = ins_01_inbound_status(conn, clock, target_date="tomorrow")
+    assert ins1_tmrw["period"]["date"] == "2026-12-13"
+    ins2_yest = ins_02_daily_plan_comparison(conn, clock, target_date="yesterday")
+    assert ins2_yest["period"]["date"] == "2026-12-11"
+    ins9_tmrw = ins_09_staffing_workload(conn, clock, work_date="tomorrow")
+    assert ins9_tmrw["period"]["date"] == "2026-12-13"
+    dlv_lk = lookup_records(conn, clock, "delivery", "Malabar Beverages")
+    assert dlv_lk["status"] == "ok" and "Malabar Beverages" in dlv_lk["records"][0]["supplier_name"]
+    ord_lk = lookup_records(conn, clock, "order", "Kalyan Mart")
+    assert ord_lk["status"] == "ok" and "Kalyan Mart" in ord_lk["records"][0]["customer_name"]

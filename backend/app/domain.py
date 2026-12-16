@@ -1,6 +1,7 @@
 """Shared deterministic warehouse rules used by both insights and actions."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -10,6 +11,255 @@ from app.db import next_id
 
 IST = ZoneInfo("Asia/Kolkata")
 PRIORITY_RANK = {"URGENT": 0, "HIGH": 1, "NORMAL": 2, "LOW": 3}
+
+_WEEKDAYS = {
+    "monday": 0, "mon": 0,
+    "tuesday": 1, "tue": 1, "tues": 1,
+    "wednesday": 2, "wed": 2,
+    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3,
+    "friday": 4, "fri": 4,
+    "saturday": 5, "sat": 5,
+    "sunday": 6, "sun": 6,
+}
+
+
+class DateOnlyValueError(ValueError):
+    """Raised when a datetime expression specifies a date without a clock time."""
+
+    def __init__(self, resolved_date: date, message: str):
+        super().__init__(message)
+        self.resolved_date = resolved_date
+
+
+def _clock_tz(clock: Clock) -> ZoneInfo:
+    return getattr(clock, "tz", None) or getattr(clock, "_tz", IST)
+
+
+def resolve_date_input(raw: str, clock: Clock) -> str:
+    """Resolve an ISO date or relative/natural date phrase into YYYY-MM-DD in warehouse local tz."""
+    if raw is None:
+        raise ValueError("Date value cannot be empty.")
+    text = " ".join(str(raw).strip().split())
+    if not text:
+        raise ValueError("Date value cannot be empty.")
+
+    tz = _clock_tz(clock)
+    today = clock.now().astimezone(tz).date()
+
+    # Strip leading preposition like "on tomorrow"
+    if text.lower().startswith("on "):
+        text = text[3:].strip()
+    low = text.lower()
+
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return date.fromisoformat(text).isoformat()
+    if re.fullmatch(r"\d{4}/\d{2}/\d{2}", text):
+        return date.fromisoformat(text.replace("/", "-")).isoformat()
+    if re.match(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}", text):
+        dt = resolve_datetime_input(text, clock, date_only_time=time(0, 0))
+        return dt.astimezone(tz).date().isoformat()
+
+    rel_map = {
+        "today": 0,
+        "now": 0,
+        "tomorrow": 1,
+        "tmrw": 1,
+        "tmr": 1,
+        "tommorow": 1,
+        "next day": 1,
+        "yesterday": -1,
+        "prev day": -1,
+        "previous day": -1,
+        "day after tomorrow": 2,
+        "day before yesterday": -2,
+        "next week": 7,
+    }
+    if low in rel_map:
+        return (today + timedelta(days=rel_map[low])).isoformat()
+
+    m_rel = (
+        re.fullmatch(r"in\s+(\d+)\s+days?", low)
+        or re.fullmatch(r"(\d+)\s+days?\s+from\s+now", low)
+        or re.fullmatch(r"\+(\d+)\s*d(?:ays?)?", low)
+    )
+    if m_rel:
+        return (today + timedelta(days=int(m_rel.group(1)))).isoformat()
+
+    m_ago = re.fullmatch(r"(\d+)\s+days?\s+ago", low)
+    if m_ago:
+        return (today - timedelta(days=int(m_ago.group(1)))).isoformat()
+
+    wd_pat = "|".join(_WEEKDAYS)
+    m_wd = re.fullmatch(rf"(?:(this|next)\s+)?({wd_pat})", low)
+    if m_wd:
+        mod = m_wd.group(1)
+        target_wd = _WEEKDAYS[m_wd.group(2)]
+        delta = (target_wd - today.weekday()) % 7
+        if mod == "next" and delta == 0:
+            delta = 7
+        return (today + timedelta(days=delta)).isoformat()
+
+    cleaned = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*,\s*", " ", cleaned).strip()
+    for fmt in ("%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y", "%Y %b %d", "%Y %B %d"):
+        try:
+            return datetime.strptime(cleaned, fmt).date().isoformat()
+        except ValueError:
+            pass
+    for fmt in ("%d %b", "%d %B", "%b %d", "%B %d"):
+        try:
+            parsed = datetime.strptime(f"{cleaned} 2000", f"{fmt} %Y")
+            return date(today.year, parsed.month, parsed.day).isoformat()
+        except ValueError:
+            pass
+
+    raise ValueError(
+        f"Unrecognized date '{raw}'. Use YYYY-MM-DD or a relative date like 'today', 'tomorrow', or 'yesterday'."
+    )
+
+
+def resolve_datetime_input(
+    raw: str,
+    clock: Clock,
+    *,
+    default_date: date | None = None,
+    date_only_time: time | None = None,
+) -> datetime:
+    """Resolve ISO 8601 (UTC/offset/naive-local) or natural date/time phrases into UTC datetime."""
+    if raw is None:
+        raise ValueError("Date/time value cannot be empty.")
+    text = " ".join(str(raw).strip().split())
+    if not text:
+        raise ValueError("Date/time value cannot be empty.")
+
+    tz = _clock_tz(clock)
+    now_utc = clock.now().astimezone(timezone.utc)
+    today_local = now_utc.astimezone(tz).date()
+    low = text.lower()
+
+    if low == "now":
+        return now_utc
+
+    m_dur = re.fullmatch(
+        r"(?:in\s+(\d+(?:\.\d+)?)\s*(min|mins|minute|minutes|h|hr|hrs|hour|hours)"
+        r"|(\d+(?:\.\d+)?)\s*(min|mins|minute|minutes|h|hr|hrs|hour|hours)\s+from\s+now)",
+        low,
+    )
+    if m_dur:
+        val_s = m_dur.group(1) or m_dur.group(3)
+        unit = m_dur.group(2) or m_dur.group(4)
+        val = float(val_s)
+        delta = timedelta(hours=val) if unit.startswith("h") else timedelta(minutes=val)
+        return (now_utc + delta).replace(microsecond=0)
+
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        d = date.fromisoformat(text)
+        if date_only_time is not None:
+            return datetime.combine(d, date_only_time, tzinfo=tz).astimezone(timezone.utc)
+        raise DateOnlyValueError(d, f"No time specified in '{raw}'.")
+
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?", text):
+        iso_str = re.sub(r"[Zz]$", "+00:00", text)
+        dt = datetime.fromisoformat(iso_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        return dt.astimezone(timezone.utc)
+
+    # Normalize YYYY-MM-DDTHH:MM AM into space-separated form for natural parsing
+    work = re.sub(r"(?<=\d{4}-\d{2}-\d{2})[Tt](?=\d)", " ", text)
+
+    target_tz: ZoneInfo | timezone = tz
+    m_tz = re.search(r"(?i)(?:^|\s)(utc|gmt|ist|asia/kolkata)(?=$|\s)", work)
+    if m_tz:
+        tz_tok = m_tz.group(1).lower()
+        target_tz = timezone.utc if tz_tok in ("utc", "gmt") else IST
+        work = (work[:m_tz.start()] + work[m_tz.end():]).strip()
+    elif re.search(r"\s+[Zz]$", work):
+        target_tz = timezone.utc
+        work = re.sub(r"\s+[Zz]$", "", work).strip()
+
+    implied_today = False
+    period: str | None = None
+    m_per = re.search(r"(?i)\b(?:this\s+)?(morning|afternoon|evening|tonight|night|noon|midday|midnight)\b", work)
+    if m_per:
+        period = m_per.group(1).lower()
+        if m_per.group(0).lower().startswith("this ") or period == "tonight":
+            implied_today = True
+        work = (work[:m_per.start()] + " " + work[m_per.end():]).strip()
+
+    resolved_time: time | None = None
+    m12 = re.search(
+        r"(?i)(?:^|[\s,@])(?:at\s+)?(\d{1,2})(?:[:.](\d{2}))?(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b",
+        work,
+    )
+    if m12:
+        hr, mn, sc = int(m12.group(1)), int(m12.group(2) or 0), int(m12.group(3) or 0)
+        ampm = m12.group(4).replace(".", "").lower()
+        if not (1 <= hr <= 12 and 0 <= mn <= 59 and 0 <= sc <= 59):
+            raise ValueError(f"Invalid 12-hour time in '{raw}'.")
+        if ampm == "am":
+            hr = 0 if hr == 12 else hr
+        elif hr != 12:
+            hr += 12
+        resolved_time = time(hr, mn, sc)
+        work = (work[:m12.start()] + " " + work[m12.end():]).strip()
+    else:
+        m24 = re.search(r"(?:^|[\s,@])(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?(?=$|[\s,])", work)
+        if m24:
+            hr, mn, sc = int(m24.group(1)), int(m24.group(2)), int(m24.group(3) or 0)
+            if not (0 <= hr <= 23 and 0 <= mn <= 59 and 0 <= sc <= 59):
+                raise ValueError(f"Invalid 24-hour time in '{raw}'.")
+            if period == "afternoon" and 1 <= hr <= 7:
+                hr += 12
+            elif period in ("evening", "tonight", "night") and 1 <= hr <= 11:
+                hr += 12
+            resolved_time = time(hr, mn, sc)
+            work = (work[:m24.start()] + " " + work[m24.end():]).strip()
+        else:
+            mat = re.search(
+                r"(?i)(?:^|[\s,])at\s+(\d{1,2})(?!\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b(?=$|[\s,])",
+                work,
+            )
+            if mat:
+                hr = int(mat.group(1))
+                if not (0 <= hr <= 23):
+                    raise ValueError(f"Invalid hour in '{raw}'.")
+                if period == "afternoon" and 1 <= hr <= 7:
+                    hr += 12
+                elif period in ("evening", "tonight", "night") and 1 <= hr <= 11:
+                    hr += 12
+                resolved_time = time(hr, 0)
+                work = (work[:mat.start()] + " " + work[mat.end():]).strip()
+            elif period in ("noon", "midday"):
+                resolved_time = time(12, 0)
+            elif period == "midnight":
+                resolved_time = time(0, 0)
+            elif period == "morning":
+                resolved_time = time(9, 0)
+            elif period == "afternoon":
+                resolved_time = time(14, 0)
+            elif period in ("evening", "tonight"):
+                resolved_time = time(18, 0)
+
+    date_str = re.sub(r"[\s,]+", " ", work).strip(" ,")
+    date_str = re.sub(r"^(?:at|on|for|by)\s+|\s+(?:at|on|for|by)$", "", date_str, flags=re.IGNORECASE).strip()
+
+    if date_str:
+        resolved_date = date.fromisoformat(resolve_date_input(date_str, clock))
+    elif implied_today:
+        resolved_date = today_local
+    elif resolved_time is not None:
+        resolved_date = default_date or today_local
+    else:
+        raise ValueError(f"Unrecognized date/time '{raw}'.")
+
+    if resolved_time is None:
+        if date_only_time is not None:
+            resolved_time = date_only_time
+        else:
+            raise DateOnlyValueError(resolved_date, f"No time specified in '{raw}'.")
+
+    return datetime.combine(resolved_date, resolved_time, tzinfo=target_tz).astimezone(timezone.utc)
 
 
 def get_settings_map(conn: sqlite3.Connection) -> dict[str, str]:
@@ -289,6 +539,58 @@ def resolve_staff_candidates(
     return {"status": "resolved", "staff": eligible_pool[0], "candidates": eligible_pool, "alternatives": eligible_pool}
 
 
+def summarize_qualified_staff(
+    conn: sqlite3.Connection,
+    clock: Clock,
+    query: str | None = None,
+    required_skill: str | None = None,
+) -> list[dict]:
+    """Return active staff matching query/skill with shift, today/tomorrow roster, and today's workload."""
+    tz = _clock_tz(clock)
+    today_date = clock.now().astimezone(tz).date()
+    today_str = today_date.isoformat()
+    tomorrow_str = (today_date + timedelta(days=1)).isoformat()
+
+    shift_caps = {
+        r["shift_code"]: float(r["productive_hours"])
+        for r in conn.execute("SELECT shift_code, productive_hours FROM hr_shift")
+    }
+    skills_by_staff: dict[str, set[str]] = {}
+    for r in conn.execute("SELECT staff_id, skill FROM hr_staff_skill"):
+        skills_by_staff.setdefault(r["staff_id"], set()).add(r["skill"])
+    roster_map = {
+        (r["work_date"], r["staff_id"], r["shift_code"]): r["status"]
+        for r in conn.execute(
+            "SELECT work_date, staff_id, shift_code, status FROM hr_roster WHERE work_date IN (?,?)",
+            (today_str, tomorrow_str),
+        )
+    }
+
+    q = query.strip().lower() if query else None
+    out: list[dict] = []
+    for row in conn.execute("SELECT staff_id, full_name, shift_code FROM hr_staff WHERE active=1 ORDER BY staff_id"):
+        sid = row["staff_id"]
+        sks = skills_by_staff.get(sid, set())
+        if required_skill and required_skill not in sks:
+            continue
+        if q and q != sid.lower() and q not in row["full_name"].lower():
+            continue
+        sc = row["shift_code"]
+        out.append({
+            "staff_id": sid,
+            "full_name": row["full_name"],
+            "default_shift": sc,
+            "skills": sorted(sks),
+            "today_date": today_str,
+            "today_status": roster_map.get((today_str, sid, sc), "NOT_SCHEDULED"),
+            "tomorrow_date": tomorrow_str,
+            "tomorrow_status": roster_map.get((tomorrow_str, sid, sc), "NOT_SCHEDULED"),
+            "committed_hours_today": staff_committed_hours(conn, sid, today_str, sc),
+            "capacity_hours": shift_caps.get(sc, 7.0),
+        })
+    return out
+
+
 def apply_stock_move(
     conn: sqlite3.Connection,
     clock: Clock,
@@ -342,3 +644,174 @@ def apply_stock_move(
             conn.execute("INSERT INTO wms_stock VALUES (?,?,?)", (batch_id, to_loc, qty))
 
     return mov_id
+
+
+def resolve_sku_row(conn: sqlite3.Connection, sku_query: str | None) -> sqlite3.Row | None:
+    """Resolve an SKU deterministically by exact ID, exact name, substring, or unique token match."""
+    if not sku_query:
+        return None
+    q = sku_query.strip()
+    if not q:
+        return None
+    row = conn.execute("SELECT * FROM wms_sku WHERE UPPER(sku_id)=UPPER(?)", (q,)).fetchone()
+    if row:
+        return row
+    low = q.lower()
+    exact_name = conn.execute("SELECT * FROM wms_sku WHERE LOWER(name)=?", (low,)).fetchone()
+    if exact_name:
+        return exact_name
+    rows = conn.execute("SELECT * FROM wms_sku WHERE LOWER(name) LIKE ?", (f"%{low}%",)).fetchall()
+    if len(rows) == 1:
+        return rows[0]
+    tokens = [tok for tok in low.replace(",", " ").split() if tok]
+    if len(tokens) >= 1:
+        all_rows = conn.execute("SELECT * FROM wms_sku ORDER BY sku_id").fetchall()
+        tok_matches = [r for r in all_rows if all(tok in r["name"].lower() for tok in tokens)]
+        if len(tok_matches) == 1:
+            return tok_matches[0]
+    return None
+
+
+def resolve_zone_code(conn: sqlite3.Connection, zone_query: str | None) -> str | None:
+    """Resolve a WH-01 zone_code by exact code, zone name, or unique token match."""
+    if not zone_query:
+        return None
+    q = zone_query.strip()
+    if not q:
+        return None
+    row = conn.execute("SELECT zone_code FROM wms_zone WHERE wh_id='WH-01' AND UPPER(zone_code)=UPPER(?)", (q,)).fetchone()
+    if row:
+        return row["zone_code"]
+    low = q.lower()
+    rows = conn.execute("SELECT zone_code FROM wms_zone WHERE wh_id='WH-01' AND LOWER(name) LIKE ?", (f"%{low}%",)).fetchall()
+    if len(rows) == 1:
+        return rows[0]["zone_code"]
+    tokens = [tok for tok in low.split() if tok]
+    if tokens:
+        all_z = conn.execute("SELECT zone_code, name FROM wms_zone WHERE wh_id='WH-01'").fetchall()
+        tok_matches = [z for z in all_z if all(tok in z["name"].lower() or tok in z["zone_code"].lower() for tok in tokens)]
+        if len(tok_matches) == 1:
+            return tok_matches[0]["zone_code"]
+    return None
+
+
+def get_committed_incoming_skus(conn: sqlite3.Connection, exclude_ref: str | None = None) -> dict[str, set[str]]:
+    """Return SKU IDs already committed into each destination bin_id via open tasks/transfers/disposals."""
+    by_bin: dict[str, set[str]] = {}
+    for r in conn.execute("SELECT ref, sku_id, to_loc FROM v_commitment"):
+        if exclude_ref and r["ref"] == exclude_ref:
+            continue
+        if r["to_loc"] and r["to_loc"] != "WH-02" and r["sku_id"]:
+            by_bin.setdefault(r["to_loc"], set()).add(r["sku_id"])
+    return by_bin
+
+
+def allocate_sellable_dest_bins(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    qty: int,
+    preferred_zone: str | None = None,
+    exclude_bin: str | None = None,
+    extra_incoming: dict[str, int] | None = None,
+    extra_bin_skus: dict[str, set[str]] | None = None,
+    allow_split: bool = True,
+) -> tuple[list[tuple[str, int]], int]:
+    """D19 slotting allocator: home pick bin -> same-SKU reserve -> empty reserve (emptiest zone first)."""
+    zone_filter = preferred_zone.upper() if preferred_zone else None
+    candidates: list[str] = []
+
+    home = conn.execute(
+        "SELECT b.bin_id, b.zone_code FROM wms_bin b WHERE b.home_sku_id=? AND b.active=1",
+        (sku_id,),
+    ).fetchone()
+    if home and (not zone_filter or home["zone_code"] == zone_filter):
+        candidates.append(home["bin_id"])
+
+    same_sql = (
+        "SELECT DISTINCT b.bin_id FROM wms_bin b JOIN wms_zone z ON z.zone_code=b.zone_code "
+        "JOIN wms_stock s ON s.bin_id=b.bin_id JOIN wms_batch bt ON bt.batch_id=s.batch_id "
+        "WHERE z.zone_type='RESERVE' AND b.active=1 AND s.qty>0 AND bt.sku_id=?"
+    )
+    same_params: list = [sku_id]
+    if zone_filter:
+        same_sql += " AND b.zone_code=?"
+        same_params.append(zone_filter)
+    same_sql += " ORDER BY b.bin_id"
+    for r in conn.execute(same_sql, same_params):
+        if r["bin_id"] not in candidates:
+            candidates.append(r["bin_id"])
+
+    empty_sql = (
+        "SELECT l.bin_id FROM v_bin_load l JOIN v_zone_fill zf ON zf.zone_code=l.zone_code "
+        "WHERE l.zone_type='RESERVE' AND l.units=0"
+    )
+    empty_params: list = []
+    if zone_filter:
+        empty_sql += " AND l.zone_code=?"
+        empty_params.append(zone_filter)
+    empty_sql += " ORDER BY zf.fill_pct ASC, l.bin_id ASC"
+    for r in conn.execute(empty_sql, empty_params):
+        if r["bin_id"] not in candidates:
+            candidates.append(r["bin_id"])
+
+    extra = extra_incoming or {}
+    committed_skus = get_committed_incoming_skus(conn)
+    extra_skus = extra_bin_skus or {}
+
+    def _d12_ok(bid: str) -> bool:
+        other_skus = (committed_skus.get(bid, set()) | extra_skus.get(bid, set())) - {sku_id}
+        return not other_skus
+
+    if not allow_split:
+        for cb in candidates:
+            if (exclude_bin and cb == exclude_bin) or not _d12_ok(cb):
+                continue
+            room = max(0, bin_free_room(conn, cb) - extra.get(cb, 0))
+            if room >= qty:
+                return [(cb, qty)], 0
+        return [], qty
+
+    rem = qty
+    allocs: list[tuple[str, int]] = []
+    for cb in candidates:
+        if (exclude_bin and cb == exclude_bin) or not _d12_ok(cb):
+            continue
+        room = max(0, bin_free_room(conn, cb) - extra.get(cb, 0))
+        if room > 0:
+            take = min(rem, room)
+            allocs.append((cb, take))
+            rem -= take
+        if rem == 0:
+            break
+    return allocs, rem
+
+
+def resolve_held_dest_bin(
+    conn: sqlite3.Connection,
+    sku_id: str,
+    zone_type: str,
+    qty: int,
+    extra_incoming: dict[str, int] | None = None,
+    extra_bin_skus: dict[str, set[str]] | None = None,
+) -> str | None:
+    """Pick an active QUARANTINE or DAMAGED bin obeying D12 (one SKU per bin) and free capacity."""
+    extra = extra_incoming or {}
+    committed_skus = get_committed_incoming_skus(conn)
+    extra_skus = extra_bin_skus or {}
+    cands = conn.execute(
+        "SELECT b.bin_id, MAX(bt.sku_id) AS held_sku FROM wms_bin b JOIN wms_zone z ON z.zone_code=b.zone_code "
+        "LEFT JOIN wms_stock s ON s.bin_id=b.bin_id AND s.qty>0 LEFT JOIN wms_batch bt ON bt.batch_id=s.batch_id "
+        "WHERE z.zone_type=? AND b.active=1 GROUP BY b.bin_id "
+        "HAVING COUNT(DISTINCT bt.sku_id)=0 OR MAX(bt.sku_id)=? "
+        "ORDER BY CASE WHEN MAX(bt.sku_id)=? THEN 0 ELSE 1 END, b.bin_id",
+        (zone_type, sku_id, sku_id),
+    ).fetchall()
+    for c in cands:
+        bid = c["bin_id"]
+        other_skus = (committed_skus.get(bid, set()) | extra_skus.get(bid, set())) - {sku_id}
+        if other_skus:
+            continue
+        room = max(0, bin_free_room(conn, bid) - extra.get(bid, 0))
+        if room >= qty:
+            return bid
+    return None
