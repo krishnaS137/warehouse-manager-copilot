@@ -14,6 +14,7 @@ from app.domain import (
     get_settings_map,
     ist_day_bounds_utc,
     parse_iso,
+    resolve_date_input,
     resolve_staff_candidates,
     setting_float,
     setting_int,
@@ -63,7 +64,17 @@ def ins_01_inbound_status(
 ) -> dict:
     apply_clock(conn, clock)
     now_utc = clock.now()
-    today_str = target_date or clock.business_date()
+    if target_date:
+        try:
+            today_str = resolve_date_input(target_date, clock)
+        except ValueError as exc:
+            return _envelope(
+                "INS-01", clock, {"date": str(target_date)}, [], {}, [str(exc)],
+                "Due today = expected on target IST date and not RECEIVED/CANCELLED.",
+                ["tms_delivery"], [], status="missing_data",
+            )
+    else:
+        today_str = clock.business_date()
     day_start, day_end = ist_day_bounds_utc(today_str)
 
     rows = conn.execute(
@@ -74,6 +85,22 @@ def ins_01_inbound_status(
         "WHERE d.status NOT IN ('RECEIVED','CANCELLED') "
         "ORDER BY CASE WHEN d.expected_at IS NULL THEN 1 ELSE 0 END, d.expected_at ASC, d.delivery_id ASC"
     ).fetchall()
+
+    lines_by_dlv: dict[str, list[dict]] = {}
+    for l in conn.execute("SELECT delivery_id, line_no, sku_id, expected_qty, received_qty FROM tms_delivery_line"):
+        lines_by_dlv.setdefault(l["delivery_id"], []).append({
+            "line_no": l["line_no"],
+            "sku_id": l["sku_id"],
+            "expected_qty": l["expected_qty"],
+            "received_qty": l["received_qty"],
+        })
+    open_unload_by_dlv = {
+        t["target_key"]: t["task_id"]
+        for t in conn.execute(
+            "SELECT target_key, task_id FROM task_task WHERE task_type='UNLOADING_RECEIPT' AND status IN ('OPEN','IN_PROGRESS','BLOCKED')"
+        )
+        if t["target_key"]
+    }
 
     items, missing_eta = [], []
     due_today_cnt = overdue_cnt = 0
@@ -100,17 +127,7 @@ def ins_01_inbound_status(
         else:
             overdue_class = "DUE_TODAY"
 
-        lines = [
-            dict(l)
-            for l in conn.execute(
-                "SELECT line_no, sku_id, expected_qty, received_qty FROM tms_delivery_line WHERE delivery_id=?",
-                (r["delivery_id"],),
-            )
-        ]
-        open_unload = conn.execute(
-            "SELECT task_id FROM task_task WHERE task_type='UNLOADING_RECEIPT' AND target_key=? AND status IN ('OPEN','IN_PROGRESS','BLOCKED')",
-            (r["delivery_id"],),
-        ).fetchone()
+        lines = lines_by_dlv.get(r["delivery_id"], [])
         items.append({
             "delivery_id": r["delivery_id"],
             "po_id": r["po_id"],
@@ -123,7 +140,7 @@ def ins_01_inbound_status(
             "overdue_class": overdue_class,
             "appointment_id": r["apt_id"],
             "dock_id": r["dock_id"],
-            "open_unloading_task_id": open_unload["task_id"] if open_unload else None,
+            "open_unloading_task_id": open_unload_by_dlv.get(r["delivery_id"]),
             "lines": lines,
         })
 
@@ -166,6 +183,15 @@ def ins_02_daily_plan_comparison(conn: sqlite3.Connection, clock: Clock, target_
     apply_clock(conn, clock)
     if target_date is None:
         target_date = (date.fromisoformat(clock.business_date()) - timedelta(days=1)).isoformat()
+    else:
+        try:
+            target_date = resolve_date_input(target_date, clock)
+        except ValueError as exc:
+            return _envelope(
+                "INS-02", clock, {"date": str(target_date)}, [], {}, [str(exc)],
+                "Compares completed RECEIPT/DISPATCH actuals on IST business date vs erp_daily_plan.",
+                ["erp_daily_plan", "wms_movement", "erp_order"], [], status="missing_data",
+            )
     day_start, day_end = ist_day_bounds_utc(target_date)
 
     plans = {
@@ -301,15 +327,18 @@ def ins_03_order_risk(
         for r in conn.execute("SELECT DISTINCT shift_code FROM hr_roster WHERE work_date=? AND status='ON_SHIFT'", (today_str,))
     }
 
+    order_lines_map: dict[str, list[sqlite3.Row]] = {}
+    for l in conn.execute(
+        "SELECT l.order_id, l.line_no, l.sku_id, s.name AS sku_name, l.qty "
+        "FROM erp_order_line l LEFT JOIN wms_sku s ON s.sku_id=l.sku_id "
+        "ORDER BY l.order_id, l.line_no"
+    ):
+        order_lines_map.setdefault(l["order_id"], []).append(l)
+
     items, missing = [], []
     for o in sorted_orders:
         oid = o["order_id"]
-        lines = conn.execute(
-            "SELECT l.line_no, l.sku_id, s.name AS sku_name, l.qty "
-            "FROM erp_order_line l LEFT JOIN wms_sku s ON s.sku_id=l.sku_id "
-            "WHERE l.order_id=? ORDER BY l.line_no",
-            (oid,),
-        ).fetchall()
+        lines = order_lines_map.get(oid, [])
         line_details = []
         short_reasons = []
         for l in lines:
@@ -423,6 +452,19 @@ def ins_04_sku_and_pick_bin_stock(
     wh2_map = {r["sku_id"]: int(r["qty"]) for r in conn.execute("SELECT sku_id, qty FROM wms_wh2_stock")}
     pick_bins = {r["sku_id"]: dict(r) for r in conn.execute("SELECT * FROM v_pick_bin_status")}
 
+    open_qc_by_sku: dict[str, list[dict]] = {}
+    for q in conn.execute(
+        "SELECT b.sku_id, t.task_id, t.status, s.full_name AS assigned_to "
+        "FROM task_task t JOIN wms_batch b ON b.batch_id=t.linked_ref "
+        "LEFT JOIN hr_staff s ON s.staff_id=t.owner_id "
+        "WHERE t.task_type='QUALITY_INSPECTION' AND t.status IN ('OPEN','IN_PROGRESS','BLOCKED')"
+    ):
+        open_qc_by_sku.setdefault(q["sku_id"], []).append({
+            "task_id": q["task_id"],
+            "status": q["status"],
+            "assigned_to": q["assigned_to"],
+        })
+
     items, missing = [], []
     for r in sku_rows:
         sid = r["sku_id"]
@@ -456,18 +498,7 @@ def ins_04_sku_and_pick_bin_stock(
                 "suggested_replenish_qty": max(0, min(int(pb["usable_reserve_qty"]), int(pb["capacity_units"]) - int(pb["usable_qty"]) - open_r)),
             }
 
-        open_qc_rows = conn.execute(
-            "SELECT t.task_id, t.status, s.full_name AS assigned_to "
-            "FROM task_task t JOIN wms_batch b ON b.batch_id=t.linked_ref "
-            "LEFT JOIN hr_staff s ON s.staff_id=t.owner_id "
-            "WHERE t.task_type='QUALITY_INSPECTION' AND b.sku_id=? "
-            "AND t.status IN ('OPEN','IN_PROGRESS','BLOCKED')",
-            (sid,),
-        ).fetchall()
-        open_qc_info = [
-            {"task_id": q["task_id"], "status": q["status"], "assigned_to": q["assigned_to"]}
-            for q in open_qc_rows
-        ]
+        open_qc_info = open_qc_by_sku.get(sid, [])
 
         items.append({
             "sku_id": sid,
@@ -971,8 +1002,28 @@ def ins_08_picking_performance(
     apply_clock(conn, clock)
     if start_date is None:
         start_date = (date.fromisoformat(clock.business_date()) - timedelta(days=1)).isoformat()
+    else:
+        try:
+            start_date = resolve_date_input(start_date, clock)
+        except ValueError as exc:
+            return _envelope(
+                "INS-08", clock, {"start_date": str(start_date), "end_date": str(end_date or start_date)},
+                [], {}, [str(exc)],
+                "Team and per-picker units/hr & line accuracy vs PICK standard and prior 7-day baseline.",
+                ["wms_pick_line", "task_task"], [], status="missing_data",
+            )
     if end_date is None:
         end_date = start_date
+    else:
+        try:
+            end_date = resolve_date_input(end_date, clock)
+        except ValueError as exc:
+            return _envelope(
+                "INS-08", clock, {"start_date": start_date, "end_date": str(end_date)},
+                [], {}, [str(exc)],
+                "Team and per-picker units/hr & line accuracy vs PICK standard and prior 7-day baseline.",
+                ["wms_pick_line", "task_task"], [], status="missing_data",
+            )
 
     s_utc, _ = ist_day_bounds_utc(start_date)
     _, e_utc = ist_day_bounds_utc(end_date)
@@ -1087,7 +1138,17 @@ def ins_09_staffing_workload(
     apply_clock(conn, clock)
     settings = get_settings_map(conn)
     warn_pct = setting_float(settings, "warn_util_pct", 85.0)
-    target_date = work_date or clock.business_date()
+    if work_date:
+        try:
+            target_date = resolve_date_input(work_date, clock)
+        except ValueError as exc:
+            return _envelope(
+                "INS-09", clock, {"date": str(work_date)}, [], {}, [str(exc)],
+                "Checks shift headcount vs minimum and capacity hours vs open task workload.",
+                ["hr_roster", "task_task"], [], status="missing_data",
+            )
+    else:
+        target_date = clock.business_date()
 
     rates = {r["task_type"]: float(r["rate_per_hour"]) for r in conn.execute("SELECT task_type, rate_per_hour FROM task_type_ref")}
     task_skill = {r["task_type"]: r["skill"] for r in conn.execute("SELECT task_type, skill FROM task_type_ref")}
@@ -1248,9 +1309,21 @@ def ins_10_operational_priorities(conn: sqlite3.Connection, clock: Clock) -> dic
         if name == "INS-01":
             for d in res["items"]:
                 if d["overdue"]:
-                    act = "ACT-12" if d["overdue_class"] == "ARRIVED_WAITING" else "ACT-11 / EXT-01"
+                    if d["overdue_class"] == "ARRIVED_WAITING":
+                        if d.get("open_unloading_task_id"):
+                            act = "ACT-29 / ACT-27"
+                            reason = (
+                                f"{d['hours_late']}h late (ARRIVED_WAITING; unloading task "
+                                f"{d['open_unloading_task_id']} already open — complete or reassign)."
+                            )
+                        else:
+                            act = "ACT-12"
+                            reason = f"{d['hours_late']}h late ({d['overdue_class']})."
+                    else:
+                        act = "ACT-11 / EXT-01"
+                        reason = f"{d['hours_late']}h late ({d['overdue_class']})."
                     add(2, d["expected_at"], "HIGH", "INS-01", d["delivery_id"],
-                        f"Overdue delivery {d['delivery_id']} ({d['supplier_name']})", f"{d['hours_late']}h late ({d['overdue_class']}).", act)
+                        f"Overdue delivery {d['delivery_id']} ({d['supplier_name']})", reason, act)
         elif name == "INS-03":
             for o in res["items"]:
                 if "PAST_CUTOFF" in o["risk_reasons"]:
@@ -1345,44 +1418,114 @@ def lookup_records(
     """Safe allowlisted read-only lookup for agents to inspect any business entity or log."""
     apply_clock(conn, clock)
     queries = {
-        "staff": ("SELECT s.staff_id, s.full_name, s.shift_code, s.weekly_off_dow, s.active, r.status AS today_roster "
+        "staff": ("SELECT s.staff_id, s.full_name, s.shift_code, s.weekly_off_dow, s.active, r.status AS today_roster, "
+                  "(SELECT GROUP_CONCAT(skill) FROM (SELECT sk.skill FROM hr_staff_skill sk WHERE sk.staff_id=s.staff_id ORDER BY sk.is_primary DESC, sk.skill)) AS skills "
                   "FROM hr_staff s LEFT JOIN hr_roster r ON r.staff_id=s.staff_id AND r.work_date=? ", "s.staff_id", True),
         "sku": ("SELECT * FROM v_sku_stock ", "sku_id", False),
         "bin": (
-            "SELECT l.*, COALESCE(("
-            "SELECT GROUP_CONCAT(DISTINCT bt.sku_id || ' (' || sk.name || '): ' || st.qty) "
-            "FROM wms_stock st JOIN wms_batch bt ON bt.batch_id=st.batch_id "
-            "JOIN wms_sku sk ON sk.sku_id=bt.sku_id WHERE st.bin_id=l.bin_id AND st.qty>0"
-            "), '') AS contents FROM v_bin_load l ",
-            "l.bin_id",
+            "SELECT v.*, s.name AS home_sku_name, z.name AS zone_name "
+            "FROM v_bin_load v "
+            "LEFT JOIN wms_sku s ON s.sku_id=v.home_sku_id "
+            "LEFT JOIN wms_zone z ON z.zone_code=v.zone_code ",
+            "v.bin_id",
             False,
         ),
         "dock": ("SELECT * FROM tms_dock ", "dock_id", False),
         "equipment": ("SELECT * FROM wms_equipment ", "equipment_id", False),
         "contact": ("SELECT * FROM tms_contact ", "contact_id", False),
-        "delivery": ("SELECT * FROM tms_delivery ", "delivery_id", False),
-        "appointment": ("SELECT * FROM tms_appointment ", "apt_id", False),
-        "order": ("SELECT * FROM erp_order ", "order_id", False),
-        "dispatch_slot": ("SELECT * FROM tms_dispatch_slot ", "dsp_id", False),
-        "handover": ("SELECT * FROM tms_handover ", "hov_id", False),
+        "delivery": ("SELECT d.*, c.name AS supplier_name FROM tms_delivery d JOIN tms_contact c ON c.contact_id=d.supplier_id ", "d.delivery_id", False),
+        "appointment": (
+            "SELECT a.*, d.po_id, c.name AS supplier_name "
+            "FROM tms_appointment a "
+            "LEFT JOIN tms_delivery d ON d.delivery_id=a.delivery_id "
+            "LEFT JOIN tms_contact c ON c.contact_id=d.supplier_id ",
+            "a.apt_id",
+            False,
+        ),
+        "order": ("SELECT o.*, c.name AS customer_name FROM erp_order o JOIN erp_customer c ON c.customer_id=o.customer_id ", "o.order_id", False),
+        "dispatch_slot": (
+            "SELECT s.*, cu.name AS customer_name, ca.name AS carrier_name "
+            "FROM tms_dispatch_slot s "
+            "LEFT JOIN erp_order o ON o.order_id=s.order_id "
+            "LEFT JOIN erp_customer cu ON cu.customer_id=o.customer_id "
+            "LEFT JOIN tms_contact ca ON ca.contact_id=s.carrier_id ",
+            "s.dsp_id",
+            False,
+        ),
+        "handover": (
+            "SELECT h.*, cu.name AS customer_name, ca.name AS carrier_name "
+            "FROM tms_handover h "
+            "LEFT JOIN erp_order o ON o.order_id=h.order_id "
+            "LEFT JOIN erp_customer cu ON cu.customer_id=o.customer_id "
+            "LEFT JOIN tms_contact ca ON ca.contact_id=h.carrier_id ",
+            "h.hov_id",
+            False,
+        ),
         "task": (
-            "SELECT t.*, s.full_name AS owner_name, "
-            "COALESCE("
-            "(SELECT k.name FROM wms_batch b JOIN wms_sku k ON k.sku_id=b.sku_id WHERE b.batch_id=t.linked_ref), "
-            "(SELECT k.name FROM wms_bin bn JOIN wms_sku k ON k.sku_id=bn.home_sku_id WHERE bn.bin_id=t.linked_ref)"
-            ") AS sku_name "
-            "FROM task_task t LEFT JOIN hr_staff s ON s.staff_id=t.owner_id ",
+            "SELECT t.*, st.full_name AS owner_name "
+            "FROM task_task t "
+            "LEFT JOIN hr_staff st ON st.staff_id=t.owner_id ",
             "t.task_id",
             False,
         ),
-        "ticket": ("SELECT * FROM task_ticket ", "tkt_id", False),
-        "count": ("SELECT * FROM wms_count ", "cnt_id", False),
-        "discrepancy": ("SELECT * FROM wms_discrepancy ", "dsc_id", False),
-        "adjustment": ("SELECT * FROM wms_adjustment_request ", "adj_id", False),
-        "disposal": ("SELECT * FROM wms_disposal_request ", "qdr_id", False),
-        "transfer": ("SELECT * FROM wms_transfer_request ", "trf_id", False),
+        "ticket": (
+            "SELECT tk.*, st.full_name AS owner_name "
+            "FROM task_ticket tk "
+            "LEFT JOIN hr_staff st ON st.staff_id=tk.owner_id ",
+            "tk.tkt_id",
+            False,
+        ),
+        "count": (
+            "SELECT c.*, sk.name AS sku_name, st.full_name AS counter_name "
+            "FROM wms_count c "
+            "LEFT JOIN wms_sku sk ON sk.sku_id=c.sku_id "
+            "LEFT JOIN hr_staff st ON st.staff_id=c.counted_by ",
+            "c.cnt_id",
+            False,
+        ),
+        "discrepancy": (
+            "SELECT ds.*, d.po_id, c.name AS supplier_name "
+            "FROM wms_discrepancy ds "
+            "LEFT JOIN tms_delivery d ON d.delivery_id=ds.delivery_id "
+            "LEFT JOIN tms_contact c ON c.contact_id=d.supplier_id ",
+            "ds.dsc_id",
+            False,
+        ),
+        "adjustment": (
+            "SELECT adj.*, sk.name AS sku_name, z.name AS zone_name "
+            "FROM wms_adjustment_request adj "
+            "LEFT JOIN wms_sku sk ON sk.sku_id=adj.sku_id "
+            "LEFT JOIN wms_bin b ON b.bin_id=adj.bin_id "
+            "LEFT JOIN wms_zone z ON z.zone_code=b.zone_code ",
+            "adj.adj_id",
+            False,
+        ),
+        "disposal": (
+            "SELECT q.*, sk.name AS sku_name, z.name AS zone_name "
+            "FROM wms_disposal_request q "
+            "LEFT JOIN wms_sku sk ON sk.sku_id=q.sku_id "
+            "LEFT JOIN wms_bin b ON b.bin_id=q.bin_id "
+            "LEFT JOIN wms_zone z ON z.zone_code=b.zone_code ",
+            "q.qdr_id",
+            False,
+        ),
+        "transfer": (
+            "SELECT tr.*, sk.name AS sku_name "
+            "FROM wms_transfer_request tr "
+            "LEFT JOIN wms_sku sk ON sk.sku_id=tr.sku_id ",
+            "tr.trf_id",
+            False,
+        ),
         "coverage": ("SELECT * FROM hr_coverage_request ", "cov_id", False),
-        "return": ("SELECT * FROM wms_return ", "rtn_id", False),
+        "return": (
+            "SELECT r.*, sk.name AS sku_name, cu.name AS customer_name "
+            "FROM wms_return r "
+            "LEFT JOIN wms_sku sk ON sk.sku_id=r.sku_id "
+            "LEFT JOIN erp_order o ON o.order_id=r.order_id "
+            "LEFT JOIN erp_customer cu ON cu.customer_id=o.customer_id ",
+            "r.rtn_id",
+            False,
+        ),
         "batch": ("SELECT * FROM wms_batch ", "batch_id", False),
         "history": ("SELECT * FROM task_history ", "entity_ref", False),
         "outbox": ("SELECT * FROM task_outbox ", "msg_id", False),
@@ -1523,7 +1666,8 @@ def lookup_records(
             rows = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT s.staff_id, s.full_name, s.shift_code, s.weekly_off_dow, s.active, r.status AS today_roster "
+                    "SELECT s.staff_id, s.full_name, s.shift_code, s.weekly_off_dow, s.active, r.status AS today_roster, "
+                    "(SELECT GROUP_CONCAT(skill) FROM (SELECT sk.skill FROM hr_staff_skill sk WHERE sk.staff_id=s.staff_id ORDER BY sk.is_primary DESC, sk.skill)) AS skills "
                     "FROM hr_staff s LEFT JOIN hr_roster r ON r.staff_id=s.staff_id AND r.work_date=? "
                     "WHERE LOWER(s.full_name) LIKE ? ORDER BY s.staff_id ASC LIMIT ?",
                     (clock.business_date(), like_pat, row_limit),
@@ -1535,6 +1679,43 @@ def lookup_records(
                 for r in conn.execute(
                     "SELECT * FROM tms_contact WHERE LOWER(name) LIKE ? ORDER BY contact_id ASC LIMIT ?",
                     (like_pat, row_limit),
+                ).fetchall()
+            ]
+        elif key == "delivery":
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT d.*, c.name AS supplier_name "
+                    "FROM tms_delivery d JOIN tms_contact c ON c.contact_id=d.supplier_id "
+                    "WHERE LOWER(c.name) LIKE ? OR UPPER(d.po_id)=UPPER(?) OR UPPER(d.supplier_id)=UPPER(?) "
+                    "ORDER BY d.delivery_id DESC LIMIT ?",
+                    (like_pat, needle, needle, row_limit),
+                ).fetchall()
+            ]
+        elif key == "order":
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT o.*, c.name AS customer_name "
+                    "FROM erp_order o JOIN erp_customer c ON c.customer_id=o.customer_id "
+                    "WHERE LOWER(c.name) LIKE ? OR UPPER(o.customer_id)=UPPER(?) "
+                    "ORDER BY o.order_id DESC LIMIT ?",
+                    (like_pat, needle, row_limit),
+                ).fetchall()
+            ]
+        elif key == "bin":
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT v.*, s.batch_id, bt.sku_id AS stock_sku_id, k.name AS sku_name, s.qty AS batch_qty "
+                    "FROM v_bin_load v "
+                    "LEFT JOIN wms_stock s ON s.bin_id=v.bin_id AND s.qty>0 "
+                    "LEFT JOIN wms_batch bt ON bt.batch_id=s.batch_id "
+                    "LEFT JOIN wms_sku k ON k.sku_id=COALESCE(bt.sku_id, v.home_sku_id) "
+                    "WHERE UPPER(v.home_sku_id)=UPPER(?) OR UPPER(s.batch_id)=UPPER(?) "
+                    "OR UPPER(bt.sku_id)=UPPER(?) OR LOWER(k.name) LIKE ? "
+                    "ORDER BY v.bin_id ASC LIMIT ?",
+                    (needle, needle, needle, like_pat, row_limit),
                 ).fetchall()
             ]
 

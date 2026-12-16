@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
+import weakref
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel
 
 from app.agent.gateway import ModelGateway
@@ -76,19 +80,51 @@ def create_app(
     gateway: ModelGateway | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
-    app = FastAPI(title="Warehouse Manager Copilot", version="1.0.0")
+    shared_gateway = gateway or ModelGateway(cfg)
+    ckpt_state: dict[str, Any] = {"conn": None, "saver": None}
+
+    def _close_ckpt() -> None:
+        c = ckpt_state.get("conn")
+        if c is not None:
+            ckpt_state["conn"] = None
+            ckpt_state["saver"] = None
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    def _get_saver() -> SqliteSaver:
+        if ckpt_state["saver"] is None:
+            ckpt_path = cfg.checkpoint_db_path
+            if ckpt_path != ":memory:":
+                Path(ckpt_path).parent.mkdir(parents=True, exist_ok=True)
+            c = sqlite3.connect(ckpt_path, check_same_thread=False)
+            ckpt_state["conn"] = c
+            ckpt_state["saver"] = SqliteSaver(c)
+        return ckpt_state["saver"]
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            _close_ckpt()
+
+    app = FastAPI(title="Warehouse Manager Copilot", version="1.0.0", lifespan=lifespan)
+    weakref.finalize(app, _close_ckpt)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.state.gateway = shared_gateway
 
     def _clock() -> Clock:
         return clock or Clock.from_override(cfg.clock_override, tz=cfg.timezone)
 
     def _gateway() -> ModelGateway:
-        return gateway or ModelGateway(cfg)
+        return shared_gateway
 
     def _conn():
         c = connect(cfg.db_path)
@@ -149,7 +185,10 @@ def create_app(
                     detail={"status": "waiting_approval", "reason": "Approve, edit, or reject the pending preview before sending new chat messages.", "preview": pending},
                 )
             corr_id = body.client_request_id or f"corr-{uuid.uuid4().hex[:12]}"
-            res = run_chat_turn(conn, clk, cfg, _gateway(), conversation_id, body.message.strip(), correlation_id=corr_id)
+            res = run_chat_turn(
+                conn, clk, cfg, _gateway(), conversation_id, body.message.strip(),
+                correlation_id=corr_id, checkpointer=_get_saver(),
+            )
             return res
         finally:
             conn.close()
@@ -255,7 +294,17 @@ def create_app(
     def get_outbox(limit: int = Query(50, ge=1, le=100)):
         conn = _conn()
         try:
-            rows = [dict(r) for r in conn.execute("SELECT * FROM task_outbox ORDER BY created_at DESC, msg_id DESC LIMIT ?", (limit,))]
+            sql = (
+                "SELECT o.*, "
+                "COALESCE(st.full_name, c.name, o.recipient_id) AS recipient_name, "
+                "COALESCE(c.contact_person, st.shift_code || ' shift', c.kind) AS recipient_role, "
+                "c.email AS recipient_email "
+                "FROM task_outbox o "
+                "LEFT JOIN hr_staff st ON st.staff_id = o.recipient_id "
+                "LEFT JOIN tms_contact c ON c.contact_id = o.recipient_id "
+                "ORDER BY o.created_at DESC, o.msg_id DESC LIMIT ?"
+            )
+            rows = [dict(r) for r in conn.execute(sql, (limit,))]
             return {"messages": rows}
         finally:
             conn.close()
@@ -264,13 +313,49 @@ def create_app(
     def get_audit(limit: int = Query(80, ge=1, le=200)):
         conn = _conn()
         try:
+            entity_names: dict[str, str] = {}
+            for r in conn.execute("SELECT staff_id, full_name FROM hr_staff"):
+                entity_names[r["staff_id"]] = r["full_name"]
+            for r in conn.execute("SELECT sku_id, name FROM wms_sku"):
+                entity_names[r["sku_id"]] = r["name"]
+            for r in conn.execute("SELECT contact_id, name FROM tms_contact"):
+                entity_names[r["contact_id"]] = r["name"]
+            for r in conn.execute(
+                "SELECT o.order_id, c.name AS customer_name FROM erp_order o JOIN erp_customer c ON c.customer_id=o.customer_id"
+            ):
+                entity_names[r["order_id"]] = f"{r['customer_name']} order"
+            for r in conn.execute(
+                "SELECT d.delivery_id, c.name AS supplier_name FROM tms_delivery d JOIN tms_contact c ON c.contact_id=d.supplier_id"
+            ):
+                entity_names[r["delivery_id"]] = f"{r['supplier_name']} delivery"
+            for r in conn.execute("SELECT zone_code, name FROM wms_zone"):
+                entity_names[r["zone_code"]] = r["name"]
+
             rows = []
             for r in conn.execute("SELECT * FROM sys_audit ORDER BY ts DESC, audit_id DESC LIMIT ?", (limit,)):
                 d = dict(r)
                 if d.get("detail_json"):
                     d["detail"] = json.loads(d["detail_json"])
                 rows.append(d)
-            return {"events": rows}
+            return {"events": rows, "entity_names": entity_names}
+        finally:
+            conn.close()
+
+    @app.get("/api/pulse")
+    def get_pulse():
+        clk = _clock()
+        conn = _conn()
+        try:
+            i10 = ins_10_operational_priorities(conn, clk)
+            i1 = ins_01_inbound_status(conn, clk)
+            i3 = ins_03_order_risk(conn, clk)
+            i4 = ins_04_sku_and_pick_bin_stock(conn, clk)
+            return {
+                "priorities": len(i10.get("items", [])),
+                "overdue": i1.get("metrics", {}).get("overdue", 0),
+                "atRisk": i3.get("metrics", {}).get("at_risk_count", 0),
+                "lowBins": i4.get("metrics", {}).get("low_pick_bins", 0),
+            }
         finally:
             conn.close()
 

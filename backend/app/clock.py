@@ -21,6 +21,13 @@ class Clock:
     def now(self) -> datetime:
         return self._fixed or datetime.now(timezone.utc)
 
+    @property
+    def tz(self) -> ZoneInfo:
+        return self._tz
+
+    def local_now(self) -> datetime:
+        return self.now().astimezone(self._tz)
+
     def now_iso(self) -> str:
         return self.now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

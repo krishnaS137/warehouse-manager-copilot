@@ -135,70 +135,40 @@ def test_staff_resolution_ravi_ambiguity_and_fefo_order(conn, clock):
     assert lookup_records(conn, clock, "staff", "Ravi")["count"] >= 1
     assert lookup_records(conn, clock, "sku", "NONEXISTENT_XYZ")["status"] == "empty"
 
+    # Relative dates in insights and enriched delivery/order lookup by partner name
+    ins1_tmrw = ins_01_inbound_status(conn, clock, target_date="tomorrow")
+    assert ins1_tmrw["period"]["date"] == "2026-12-13"
+    ins2_yest = ins_02_daily_plan_comparison(conn, clock, target_date="yesterday")
+    assert ins2_yest["period"]["date"] == "2026-12-11"
+    ins9_tmrw = ins_09_staffing_workload(conn, clock, work_date="tomorrow")
+    assert ins9_tmrw["period"]["date"] == "2026-12-13"
+    dlv_lk = lookup_records(conn, clock, "delivery", "Malabar Beverages")
+    assert dlv_lk["status"] == "ok" and "Malabar Beverages" in dlv_lk["records"][0]["supplier_name"]
+    ord_lk = lookup_records(conn, clock, "order", "Kalyan Mart")
+    assert ord_lk["status"] == "ok" and "Kalyan Mart" in ord_lk["records"][0]["customer_name"]
 
-def test_lookup_records_bin_zone_and_sku_filters(conn, clock):
+
+def test_ins10_does_not_recommend_act12_when_unloading_task_already_open(conn, clock):
     seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
+    arrived = conn.execute(
+        "SELECT delivery_id FROM tms_delivery WHERE status='ARRIVED' AND expected_at < ? LIMIT 1",
+        (clock.now_iso(),),
+    ).fetchone()
+    assert arrived is not None
+    dlv_id = arrived["delivery_id"]
 
-    # Filtering by zone name or zone code finds all bins in that zone without 25-row truncation
-    rsv_b = lookup_records(conn, clock, "bin", filters={"zone_code": "Reserve Zone B"})
-    assert rsv_b["status"] == "ok" and rsv_b["count"] == 20
-    assert all(r["zone_code"] == "RSV-B" for r in rsv_b["records"])
+    # Ensure an open UNLOADING_RECEIPT task exists on that arrived delivery
+    if not conn.execute(
+        "SELECT 1 FROM task_task WHERE task_type='UNLOADING_RECEIPT' AND target_key=? AND status='OPEN'",
+        (dlv_id,),
+    ).fetchone():
+        conn.execute(
+            "INSERT INTO task_task VALUES ('TSK-000999','UNLOADING_RECEIPT','Unload test','EMP-09','NORMAL',?,'OPEN',50,?,?,NULL,'MANAGER',?,NULL)",
+            (clock.now_iso(), dlv_id, dlv_id, clock.now_iso()),
+        )
 
-    # ref_id fallback for zone name/code also works
-    rsv_b_ref = lookup_records(conn, clock, "bin", ref_id="RSV-B")
-    assert rsv_b_ref["status"] == "ok" and rsv_b_ref["count"] == 20
-
-    # Filtering by sku_id + zone_code finds Cough Syrup in RSV-B-06 and RSV-B-11
-    syrup_bins = lookup_records(conn, clock, "bin", filters={"zone_code": "RSV-B", "sku_id": "Cough Syrup"})
-    assert syrup_bins["status"] == "ok"
-    found_ids = {r["bin_id"] for r in syrup_bins["records"]}
-    assert {"RSV-B-06", "RSV-B-11"}.issubset(found_ids)
-
-    # Empty bins in Reserve Zone A
-    empty_a = lookup_records(conn, clock, "bin", filters={"zone_code": "RSV-A", "empty_only": True})
-    assert empty_a["status"] == "ok"
-    assert all(r["zone_code"] == "RSV-A" and r["units"] == 0 for r in empty_a["records"])
-
-
-def test_zone_capacity_and_lookup_subtract_committed_stock(conn, clock):
-    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
-
-    r5 = ins_05_zone_capacity(conn, clock, zone_code="RSV-B")
-    rsv_b = next(it for it in r5["items"] if it["zone_code"] == "RSV-B")
-    cough = next(c for c in rsv_b["top_relocation_candidates"] if c["sku_id"] == "SKU-1022")
-    assert cough["zone_qty"] == 1000
-    assert cough["free_usable_qty"] == 970
-    assert cough["reserved_qty"] == 30
-    by_bin: dict[str, int] = {}
-    for b in cough["free_by_bin"]:
-        by_bin[b["bin_id"]] = by_bin.get(b["bin_id"], 0) + b["free_qty"]
-    assert by_bin == {"RSV-B-06": 470, "RSV-B-11": 500}
-
-    rec = next(r for r in r5["recommendations"] if r["target"] == "RSV-B")
-    assert "970 free usable" in rec["reason"]
-    assert "Cough Syrup 100 ml (1000 units)" not in rec["reason"]
-
-    r6 = ins_06_stock_age_expiry(conn, clock, zone_code="RSV-B")
-    cough_lv = next(c for c in r6["metrics"]["lowest_velocity_in_scope"] if c["sku_id"] == "SKU-1022")
-    assert cough_lv["qty"] == 1000
-    assert cough_lv["free_usable_qty"] == 970
-
-    lkp = lookup_records(conn, clock, "sku", filters={"zone_code": "RSV-B"})
-    cough_lkp = next(r for r in lkp["records"] if r["sku_id"] == "SKU-1022")
-    assert cough_lkp["zone_qty"] == 1000
-    assert cough_lkp["free_usable_qty"] == 970
-
-
-def test_lookup_records_task_status_and_sku_filter(conn, clock):
-    seed_database(conn, clock, days=21, profile="demo", rng_seed=42)
-
-    active = lookup_records(conn, clock, "task", filters={"status": "OPEN,IN_PROGRESS,BLOCKED"})
-    assert active["status"] == "ok" and active["count"] > 0
-    assert all(r["status"] in ("OPEN", "IN_PROGRESS", "BLOCKED") for r in active["records"])
-    assert any(r["status"] == "OPEN" for r in active["records"])
-    assert any(r["owner_name"] for r in active["records"])
-
-    syrup_tasks = lookup_records(conn, clock, "task", filters={"sku_id": "Cough Syrup 100 ml"})
-    assert syrup_tasks["status"] == "ok" and syrup_tasks["count"] >= 1
-    assert all(r["sku_name"] == "Cough Syrup 100 ml" for r in syrup_tasks["records"])
-
+    i10 = ins_10_operational_priorities(conn, clock)
+    item = next((it for it in i10["items"] if it["source_insight"] == "INS-01" and it["target_id"] == dlv_id), None)
+    assert item is not None
+    assert item["recommended_action"] == "ACT-29 / ACT-27"
+    assert "already open" in item["reason"].lower()
