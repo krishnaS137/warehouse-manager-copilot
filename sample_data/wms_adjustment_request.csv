@@ -1,0 +1,2 @@
+adj_id,cnt_id,bin_id,sku_id,batch_id,qty_change,reason,status,created_at,closed_at
+ADJ-000001,CNT-000004,PCK-A-03,SKU-1003,LOT-261211-104,-8,Cycle count shrinkage,PENDING,2026-12-15T12:00:00Z,

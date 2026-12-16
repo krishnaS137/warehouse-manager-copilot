@@ -1,0 +1,25 @@
+sku_id,name,category,is_perishable,min_level,primary_supplier_id
+SKU-1001,Basmati Rice 5 kg,Dry grocery,0,315,SUP-01
+SKU-1002,Whole Wheat Atta 5 kg,Dry grocery,0,350,SUP-01
+SKU-1003,Toor Dal 1 kg,Dry grocery,0,140,SUP-01
+SKU-1004,Sunflower Oil 1 L,Dry grocery,0,280,SUP-01
+SKU-1005,Masala Tea 250 g,Dry grocery,0,105,SUP-01
+SKU-1006,Mango Fruit Drink 1 L,Beverages,0,154,SUP-04
+SKU-1007,Packaged Drinking Water 1 L,Beverages,0,420,SUP-04
+SKU-1008,Instant Coffee 100 g,Beverages,0,42,SUP-04
+SKU-1009,Dish Wash Liquid 500 ml,Household,0,126,SUP-05
+SKU-1010,Floor Cleaner 1 L,Household,0,35,SUP-05
+SKU-1011,Laundry Detergent 1 kg,Household,0,112,SUP-05
+SKU-1012,Herbal Shampoo 200 ml,Personal care,0,98,SUP-06
+SKU-1013,Sandalwood Soap 100 g,Personal care,0,294,SUP-06
+SKU-1014,Fluoride Toothpaste 150 g,Personal care,0,168,SUP-06
+SKU-1015,Hand Sanitiser 100 ml,Personal care,0,28,SUP-06
+SKU-1016,UHT Toned Milk 1 L,Packaged dairy,1,385,SUP-02
+SKU-1017,Salted Butter 100 g,Packaged dairy,1,126,SUP-02
+SKU-1018,Processed Cheese Slices 200 g,Packaged dairy,1,84,SUP-02
+SKU-1019,Cow Ghee 500 ml,Packaged dairy,1,63,SUP-02
+SKU-1020,Paracetamol 500 mg Strip (10),OTC health,1,245,SUP-03
+SKU-1021,ORS Electrolyte Sachet,OTC health,1,140,SUP-03
+SKU-1022,Cough Syrup 100 ml,OTC health,1,42,SUP-03
+SKU-1023,Antacid Chewable Tablets Strip,OTC health,1,98,SUP-03
+SKU-1024,Vitamin C Tablets Tube (20),OTC health,1,35,SUP-03

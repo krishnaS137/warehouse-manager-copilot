@@ -1,0 +1,2 @@
+task_id,line_no,sku_id,batch_id,qty,from_loc,to_loc
+TSK-000010,1,SKU-1022,LOT-261031-022,30,RSV-B-06,PCK-B-10

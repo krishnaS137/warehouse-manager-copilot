@@ -1,0 +1,5 @@
+dock_id,direction,active
+DOCK-1,INBOUND,1
+DOCK-2,INBOUND,1
+DOCK-3,OUTBOUND,1
+DOCK-4,OUTBOUND,1

@@ -1,0 +1,11 @@
+zone_code,wh_id,name,zone_type
+PCK-A,WH-01,Pick Zone A,PICK
+PCK-B,WH-01,Pick Zone B,PICK
+RSV-A,WH-01,Reserve Zone A,RESERVE
+RSV-B,WH-01,Reserve Zone B,RESERVE
+STG,WH-01,Receiving & Staging,STAGING
+QTN,WH-01,Quarantine,QUARANTINE
+DMG,WH-01,Damaged & Disposal,DAMAGED
+RET,WH-01,Returns,RETURNS
+HLD,WH-01,Discrepancy Hold,DISCREPANCY
+DOCK,WH-01,Dock Area,DOCK

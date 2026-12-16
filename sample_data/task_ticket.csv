@@ -1,0 +1,3 @@
+tkt_id,ticket_type,target_kind,target_id,severity,status,owner_id,description,created_at,closed_at
+TKT-000001,SAFETY,ZONE,PCK-A,CRITICAL,OPEN,EMP-02,Oil spill near aisle PCK-A-04,2026-12-16T08:30:00Z,
+TKT-000002,MAINTENANCE,EQUIPMENT,FLT-2,MEDIUM,OPEN,EMP-10,Forklift mast hydraulic squeak,2026-12-16T07:30:00Z,

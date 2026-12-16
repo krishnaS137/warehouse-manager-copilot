@@ -7,23 +7,23 @@ This guide provides a complete verification checklist for **Warehouse Manager Co
 ## 1. Test Setup, Seeding & Startup
 
 ### 1.1 Secrets & Configuration (`NFR-5`)
-1. Confirm [backend/.env.example](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/.env.example) contains placeholder names only and no real keys.
-2. Confirm your local `backend/.env` has `GEMINI_API_KEY` (and optionally `GROQ_API_KEY` for backup failover), and that no keys are hardcoded anywhere in `backend/app/`, `frontend/src/`, or `git` history.
+1. Confirm [backend/.env.example](backend/.env.example) contains placeholder names only and no real keys.
+2. Confirm your local `backend/.env` has at least one LLM provider configured (`GEMINI_API_KEY`, `GROQ_API_KEY`, or `LLM_BASE_URL` + `LLM_API_KEY` for OmniRoute/OpenAI-compatible failover), and that no keys are hardcoded anywhere in `backend/app/`, `frontend/src/`, or `git` history.
 3. Optional overrides in `backend/.env`:
    - `TIMEZONE=Asia/Kolkata`
-   - `CLOCK_OVERRIDE=` (leave empty to use the live system clock, or set an ISO UTC timestamp such as `2026-12-13T09:30:00Z` for fixed-clock demos)
-   - `GEMINI_MODEL=gemini-3.5-flash`, `GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite`, `GROQ_MODEL=openai/gpt-oss-120b`
+   - `CLOCK_OVERRIDE=` (leave empty to use the live system clock, or set an ISO UTC timestamp such as `2026-12-16T09:30:00Z` for fixed-clock demos)
+   - `GEMINI_MODEL=gemini-3.5-flash`, `GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite`, `GROQ_MODEL=openai/gpt-oss-120b` (plus optional `GEMINI_MODELS`, `GROQ_MODELS`, `LLM_MODELS`, `COORDINATOR_MODELS`, `ENABLE_FAST_ROUTER`, `COMPACT_TOOL_OUTPUTS`)
 
 ### 1.2 Seed Profiles & CLI Self-Checks (`NFR-2`, `NFR-3`, `NFR-9`)
-Run commands from the repository root (`c:\D drive\Projects\warehouse-manager-copilot`) using the project environment:
+Run commands from the repository root (`warehouse-manager-copilot/`) with your active Python 3.11+ environment (e.g., `.venv\Scripts\Activate.ps1`):
 
 ```powershell
 # PowerShell: seed fresh demo data for TODAY (uses live clock / CLOCK_OVERRIDE)
-$env:PYTHONPATH=".venv\Lib\site-packages;backend"
-C:\Users\Lenovo\AppData\Local\Programs\Python\Python313\python.exe -m app.cli seed --profile demo --days 21 --rng-seed 42
+$env:PYTHONPATH = "backend"
+python -m app.cli seed --profile demo --days 21 --rng-seed 42
 ```
 
-Other profiles and options supported by [cli.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/app/cli.py):
+Other profiles and options supported by [cli.py](backend/app/cli.py):
 - `reset` (identical reset + re-seed): `python -m app.cli reset --profile demo`
 - Clean warehouse (for testing empty-exception rules `UJ-13` / `IC-4`): `python -m app.cli seed --profile clean --days 21`
 - Minimal 3-SKU profile: `python -m app.cli seed --profile test --days 21`
@@ -38,34 +38,34 @@ Other profiles and options supported by [cli.py](file:///c:/D%20drive/Projects/w
 - `T-COVER`: Seed spans all 10 insights and failure scenarios (`INS-01`–`INS-10`).
 
 ### 1.3 Automated Test Suite (`NFR-10`, `SUB-4`)
-Run the full deterministic test suite (no external network calls required):
+Run the full deterministic test suite (`pytest.ini` configures `pythonpath = backend`; no external network calls required):
 
 ```powershell
-$env:PYTHONPATH=".venv\Lib\site-packages;backend"
-C:\Users\Lenovo\AppData\Local\Programs\Python\Python313\python.exe -m pytest backend\tests -v
+python -m pytest backend\tests -v
 ```
 
-What each test module verifies (currently **37 tests** total):
-- [test_db.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/tests/test_db.py) (15 tests): Schema views, foreign keys, sequential transactional counters, append-only `sys_audit`, IST business dates, `Clock` timezone checks, one-SKU-per-bin on `INSERT` and `0 -> >0` `UPDATE`, capacity checks, dynamic `EXPIRED` view status, dock overlap/direction/no-revive triggers, `QC FAIL` and unknown-expiry perishable `HOLD` isolation, `wms_pick_commitment` & `wms_adjustment_line`, `FAIL_WRITE_AT` rollback, and `reset_db` / `Settings` defaults.
-- [test_seed.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/tests/test_seed.py) (6 tests): `demo`/`clean`/`test` profiles pass all 6 self-checks, date-relative reproducibility across two dates, demo coverage of all 10 insights, and `cli` seed + `worldsim`.
-- [test_insights.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/tests/test_insights.py) (5 tests): `INS-01`–`INS-10` deterministic output on `demo`, empty exception rules on `clean`, missing-plan / zero-plan handling, `wms_pick_commitment` protection against competing orders, Ravi ambiguity & FEFO expiry ordering.
-- [test_actions.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/tests/test_actions.py) (6 tests): Approval lock/reject/edit/idempotency/`FAIL_WRITE_AT` rollback, stale-state `REFUSED` + fresh preview, full inbound `ACT-11`→`ACT-15`+`ACT-29`+`QC FAIL`, evening `_default_due` clamping + multi-item `AC-12` batch `ACT-16` + grouped `D17` notice + `strict_batch` stale check, outbound `ACT-21`→`ACT-25` partial pick & handover stock deduction, counts/adjustments/quarantine/transfers/returns/tickets/daily summary/`EXT-01`, plus post-action `T-RECON`.
-- [test_agent.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/tests/test_agent.py) (4 tests): Insight → follow-up action preview → lock, mixed `insights_then_execution` + bypass refusal (`UJ-26`), provider failover + silent fallback + friendly outage (`UJ-27`), and per-turn `insights_summary` reset across turns.
-- [test_api.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/tests/test_api.py) (1 test): End-to-end FastAPI HTTP lifecycle (`409` chat lock, `/edit`, simulated server restart restoring `PENDING` preview, `/approve`, read-back across `/records`, `/outbox`, `/audit`, and no-LLM `/api/insights/INS-10`).
+What each test module verifies (**56 tests** total):
+- [test_db.py](backend/tests/test_db.py) (15 tests): Schema views, foreign keys, sequential transactional counters, append-only `sys_audit`, IST business dates, `Clock` timezone checks, one-SKU-per-bin on `INSERT` and `0 -> >0` `UPDATE`, capacity checks, dynamic `EXPIRED` view status, dock overlap/direction/no-revive triggers, `QC FAIL` and unknown-expiry perishable `HOLD` isolation, `wms_pick_commitment` & `wms_adjustment_line`, `FAIL_WRITE_AT` rollback, and `reset_db` / `Settings` defaults.
+- [test_seed.py](backend/tests/test_seed.py) (6 tests): `demo`/`clean`/`test` profiles pass all 6 self-checks (`T-ROSTER`, `T-RECON`, `T-CAP`, `T-REF`, `T-DUP`, `T-COVER`), date-relative reproducibility across two dates, demo coverage of all 10 insights, and `cli` seed + `worldsim`.
+- [test_insights.py](backend/tests/test_insights.py) (6 tests): `INS-01`–`INS-10` deterministic output on `demo`, empty exception rules on `clean`, missing-plan / zero-plan handling, `wms_pick_commitment` protection against competing orders, Ravi ambiguity & FEFO expiry ordering, and `INS-10` suppression of duplicate `ACT-12` recommendations when an unloading task is already open.
+- [test_actions.py](backend/tests/test_actions.py) (11 tests): Approval lock/reject/edit/idempotency/`FAIL_WRITE_AT` rollback, stale-state `REFUSED` + fresh preview, inbound `ACT-11`–`ACT-15`+`ACT-29`+`QC FAIL`, evening `_default_due` clamping + multi-item `AC-12` batch `ACT-16` + grouped `D17` notice + `strict_batch` stale check, outbound `ACT-21`–`ACT-25` partial pick & handover stock deduction, counts/adjustments/quarantine/transfers/returns/tickets/daily summary/`EXT-01`, autonomous DB/batch capacity resolution, natural dates/times/dock labels, `ACT-27` `REASSIGN` & customer ID resolution, `ACT-30` vs `EXT-01` guardrails, and `ACT-11`/`ACT-12` conflict guidance.
+- [test_agent.py](backend/tests/test_agent.py) (17 tests): Insight -> follow-up preview -> lock, mixed `insights_then_execution` + bypass refusal (`UJ-26`), provider failover (`openai_compat` -> `gemini` -> `groq`) + silent fallback + friendly outage (`UJ-27`), per-turn `insights_summary` reset, fail-fast cooldown & multi-model builders, repeated empty tool-call loop guard, compact working-memory lists & lookups, runnable caching & coordinator routing, fast router bypass rules, working-memory cues & `400` failover, warehouse clock & tomorrow dock resolution, staff lookup enrichment, inbound scope + misrouted `ACT-30`/`BATCH` recovery, email-mutation/ad-hoc-email lock, `503`/empty failover & Gemini `thought_signature` preservation, and `inbound` `REASSIGN` + schema-error recovery.
+- [test_api.py](backend/tests/test_api.py) (1 test): End-to-end FastAPI HTTP lifecycle (`409` chat lock, `/edit`, simulated server restart restoring `PENDING` preview, `/approve`, read-back across `/records`, `/outbox`, `/audit`, and no-LLM `/api/insights/INS-10`).
 
 ### 1.4 Build Frontend & Launch Live Server
 ```powershell
 # 1. Build React bundle served by FastAPI
 Set-Location frontend
+npm install
 npm run build
 Set-Location ..
 
 # 2. Seed fresh demo data for today (recommended before manual testing)
-$env:PYTHONPATH=".venv\Lib\site-packages;backend"
-C:\Users\Lenovo\AppData\Local\Programs\Python\Python313\python.exe -m app.cli seed --profile demo --days 21 --rng-seed 42
+$env:PYTHONPATH = "backend"
+python -m app.cli seed --profile demo --days 21 --rng-seed 42
 
 # 3. Start backend + static UI on http://127.0.0.1:8000
-C:\Users\Lenovo\AppData\Local\Programs\Python\Python313\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 Open `http://127.0.0.1:8000` in your browser. Confirm the header shows `IST Date: <today>` and non-zero pulse counters (`Priority Risks`, `Overdue Inbound`, `At-Risk Orders`, `Low Pick Bins`).
 
@@ -205,7 +205,7 @@ Run these against a freshly seeded `demo` database (except where noted for `clea
 | **UJ-05** | Ensure two Ravis exist on the target shift (or ask when ambiguous: e.g. via `tests/test_insights.py` / `UPDATE hr_roster` so `EMP-01` & `EMP-09` share shift), then say `"Assign replenishment for Instant Coffee 100 g to Ravi"`. | Copilot refuses to guess (`ambiguous`), lists both Ravis with their shifts (`MORNING` / `EVENING`), waits for manager choice, and proceeds once specified. |
 | **UJ-06** | 1. `"Which outbound orders are at risk?"` (displays numbered list)<br>2. `"Assign picking to the first one"` (or ambiguous `"Do that one"` after listing multiple). | Working memory (`sys_working_memory.displayed_lists`) resolves `"the first one"` to item #1; ambiguous `"that one"` triggers a concise clarification instead of guessing. |
 | **UJ-07** | Say `"Schedule a dock appointment"` with zero parameters. | Copilot asks **one combined question** (`AC-1`) requesting delivery, dock, start time, and duration. |
-| **UJ-08** | Request replenishment (`qty=20`). On PreviewCard click **Edit Proposal**, change `qty` to `25`, click **Save Revised Preview**, then **Approve & Execute**. | Original preview becomes `SUPERSEDED` in `sys_preview`; new preview with updated `content_hash` and `qty=25` appears and commits `25` units. |
+| **UJ-08** | Request replenishment (`qty=20`). On `ActionPreviewGate` click **Edit Proposal**, type `"Change quantity to 25"`, click **Apply or Ask** (or send structured JSON via `POST /api/previews/{id}/edit`), then **Approve & Execute**. | Original preview becomes `SUPERSEDED` in `sys_preview`; new preview with updated `content_hash` and `qty=25` appears and commits `25` units. |
 | **UJ-09** | Ask `"Assign unloading for Konkan Dairy delivery to Shreya Bhatt"` (or someone off-shift or on `LEAVE`, or lacking `RECEIVING` skill). | Refused in code (`D9`) with explicit shift/leave/skill reason and **eligible on-shift alternatives listed**. |
 | **UJ-10** | 1. Approve `ACT-16` replenishment for `Instant Coffee 100 g`.<br>2. Request `ACT-16` for `Instant Coffee 100 g` again.<br>3. Also verify double-POST `/api/previews/{id}/approve`. | Second request is **blocked** (`conflict`) showing the existing `TSK-*` ID (`AC-7`). Replay of approval returns first result (`replayed: true`) with zero duplicate writes. |
 | **UJ-11** | Automated verification in `test_actions.py` (`FAIL_WRITE_AT=ACT-24:before_commit`) or env var test on `ACT-24`. | Write aborts cleanly, error reports `"Change was NOT saved"`, **neither** `tms_dispatch_slot` **nor** `task_task` exists, `sys_audit` logs `WRITE_FAILED` (`AC-8`). |
@@ -245,12 +245,12 @@ Verify these project-specific capabilities that were built to strengthen robustn
    - Approving or rejecting in the UI automatically appends a concise `COPILOT` outcome turn to the chat transcript (`sys_turn`).
 3. **Evening Shift Default Due-Time Clamping (`06:00–22:00 IST`)**
    - Running task-assignment prompts late in the evening (e.g., `21:22 IST`, when `now + 2h` would cross `22:00 IST`) automatically clamps omitted `due_at` to `21:59 IST` (active `EVENING` shift) or `08:00 IST` next day if after hours — preventing spurious `outside_hours` errors.
-4. **Full Web Console & Live Controls ([App.jsx](file:///c:/D%20drive/Projects/warehouse-manager-copilot/frontend/src/App.jsx))**
+4. **Full Web Console & Live Controls ([App.jsx](frontend/src/App.jsx))**
    - **Topbar KPI Pulse Strip:** Live counts for Priority Risks, Overdue Inbound, At-Risk Orders, and Low Pick Bins — clicking any chip jumps straight to that insight.
-   - **PreviewCard Form & Raw JSON Editor:** Click **Edit Proposal** to edit fields in a structured form or toggle **Switch to JSON** for nested structures (`received_lines`, `items`, etc.).
+   - **Natural-Language Action Preview Gate ([ActionPreviewGate.jsx](frontend/src/components/ActionPreviewGate.jsx)):** Click **Edit Proposal** to open **Tell the Copilot What to Change (or Ask for Options)** and click **Apply or Ask** (`POST /api/previews/{id}/revise`) to either supersede the draft with updated parameters or pause it to discuss eligible options (`POST /api/previews/{id}/edit` also remains available for direct API JSON patching).
    - **Server-Enforced Chat Lock (`HTTP 409`):** Both UI composer (`disabled` while preview pending) and FastAPI `POST /api/conversations/{id}/messages` reject new messages while a preview is `PENDING`.
    - **No-LLM Explorer Tabs:** Switch between **Live Insights (10)**, **Warehouse Records** (16 live tables/views with Table/Raw JSON toggle), **Mock Outbox**, and **Audit Trace** (correlation IDs, `AGENT_CALL`, `TOOL_CALL`, `PREVIEW`, `APPROVED`/`REJECTED`/`REFUSED`).
-5. **`worldsim` External Event Simulator ([cli.py](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/app/cli.py))**
+5. **`worldsim` External Event Simulator ([cli.py](backend/app/cli.py))**
    Use these commands against a running `warehouse.db` to simulate floor/external events mid-demo without touching SQL manually:
    - `python -m app.cli worldsim arrive-delivery` (marks next pending delivery `ARRIVED`)
    - `python -m app.cli worldsim new-order --sku SKU-1001 --qty 25 --priority URGENT --hours 2`
@@ -258,7 +258,7 @@ Verify these project-specific capabilities that were built to strengthen robustn
    - `python -m app.cli worldsim log-hours --staff EMP-01 --activity PICK --hours-logged 4.5`
    - `python -m app.cli worldsim set-leave --staff EMP-09`
    - `python -m app.cli worldsim complete-pick`
-6. **Extra SQLite Safety Guards ([guards.sql](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/sql/guards.sql))**
+6. **Extra SQLite Safety Guards ([guards.sql](backend/sql/guards.sql))**
    - `trg_stock_sku_bin_upd` blocks `0 -> >0` updates that would put two different SKUs in one bin.
    - `v_stock_detail` enforces `HOLD` (non-usable) whenever a perishable batch has `expiry_date IS NULL` or its latest `QUALITY_INSPECTION` ended in `FAIL`.
    - `wms_pick_commitment` protects picked quantities from double-allocation until `ACT-25` handover deducts exact committed batches.
@@ -273,12 +273,12 @@ Verify these project-specific capabilities that were built to strengthen robustn
 | **NFR-2** | Real-time clock & timezone | Uses `Asia/Kolkata`; seeding on two `--date` values produces consistent today/yesterday outputs (`test_seed_is_reproducible_and_date_relative`). |
 | **NFR-3** | Rich synthetic seed data | 21 days history, 24 SKUs (`demo`), pick/reserve/held/dock zones, 10 staff across 2 shifts, `WH-02` SKU balances, all self-checks passing. |
 | **NFR-4** | Persistence across restarts | Approved writes and pending previews survive `uvicorn` restarts (`test_full_http_approval_lock_edit_restart_and_degraded_insights` / `UJ-28`). |
-| **NFR-5** | Secrets hygiene | API keys live only in `backend/.env` (never committed or logged); only [backend/.env.example](file:///c:/D%20drive/Projects/warehouse-manager-copilot/backend/.env.example) is tracked. |
-| **NFR-6** | Free-tier limits & resilience | Bounded retries, `gemini-3.5-flash` -> `gemini-3.5-flash-lite` -> Groq `openai/gpt-oss-120b` failover, compact working memory, UI tabs stay usable offline (`UJ-27`). |
+| **NFR-5** | Secrets hygiene | API keys live only in `backend/.env` (never committed or logged); only [backend/.env.example](backend/.env.example) is tracked. |
+| **NFR-6** | Free-tier limits & resilience | Bounded retries, `LLM_BASE_URL` (optional) -> `gemini-3.5-flash` / `gemini-3.5-flash-lite` -> Groq `openai/gpt-oss-120b` failover, compact working memory, UI tabs stay usable offline (`UJ-27`). |
 | **NFR-7** | Audit & correlation logging | Every `AGENT_CALL`, `TOOL_CALL`, `PREVIEW`, `APPROVED`/`REJECTED`/`REFUSED`, and `WRITE_OK`/`WRITE_FAILED` carries a `correlation_id` in **Audit Trace**. |
-| **NFR-8** | Simple web UI | Chat transcript, PreviewCard (`Approve & Execute`, `Edit Proposal`, `Reject`), **Live Insights (10)**, **Warehouse Records**, **Mock Outbox**, **Audit Trace**. |
+| **NFR-8** | Simple web UI | Chat transcript, ActionPreviewGate (`Approve & Execute`, `Edit Proposal`, `Reject`), **Live Insights (10)**, **Warehouse Records**, **Mock Outbox**, **Audit Trace**. |
 | **NFR-9** | Reproducible setup | Install dependencies, copy `.env`, seed via `app.cli seed`, build UI, start `uvicorn`. |
-| **NFR-10** | Comprehensive automated tests | All 30+1 activities, missing data, denied approvals, tool failures, and duplicate blocking covered in `backend/tests/` (37 passing tests). |
+| **NFR-10** | Comprehensive automated tests | All 30 activities + `EXT-01` + `BATCH`, missing data, denied approvals, tool failures, and duplicate blocking covered in `backend/tests/` (56 passing offline tests). |
 | **NFR-11** | Code-enforced approval safety | Unapproved writes impossible in code; prompt injection & bypass attempts blocked (`UJ-26`). |
 | **NFR-12** | Privacy / fictional data | All SKUs, staff, suppliers, carriers, and customers in `seed.py` are fictional. |
 | **NFR-13** | Stock & ledger reconciliation | On-hand per `(sku_id, batch_id, bin_id)` always equals opening stock plus `wms_movement` ledger deltas (`T-RECON`). |
