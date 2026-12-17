@@ -1,0 +1,12 @@
+contact_id,kind,name,contact_person,email
+SUP-01,SUPPLIER,Sahyadri Foods Pvt Ltd,R. Kulkarni,orders@sahyadrifoods.example.com
+SUP-02,SUPPLIER,Konkan Dairy Co-op,M. Pawar,dispatch@konkandairy.example.com
+SUP-03,SUPPLIER,Deccan Pharma Distributors,S. Iyer,supply@deccanpharma.example.com
+SUP-04,SUPPLIER,Malabar Beverages Ltd,T. Nair,sales@malabarbev.example.com
+SUP-05,SUPPLIER,Gangetic Household Products,A. Sinha,orders@gangetic.example.com
+SUP-06,SUPPLIER,Aarav Personal Care,P. Menon,
+CAR-01,CARRIER,Swift Haul Logistics,D. Patil,ops@swifthaul.example.com
+CAR-02,CARRIER,Bharat Freight Lines,K. Reddy,ops@bharatfreight.example.com
+CAR-03,CARRIER,Metro Express Cargo,N. Shah,ops@metroexpress.example.com
+CAR-04,CARRIER,Coastal Couriers,V. D'Souza,ops@coastalcouriers.example.com
+OPS-01,OPS_MANAGER,Anita Deshmukh (Operations Manager),Anita Deshmukh,anita.deshmukh@copilot-demo.example.com

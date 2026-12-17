@@ -1,0 +1,1833 @@
+{
+  "INS-01": {
+    "status": "ok",
+    "capability": "INS-01",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "date": "2026-12-16"
+    },
+    "items": [
+      {
+        "delivery_id": "DLV-000099",
+        "po_id": "PO-000099",
+        "supplier_id": "SUP-03",
+        "supplier_name": "Deccan Pharma Distributors",
+        "expected_at": "2026-12-16T05:30:00Z",
+        "status": "PARTIAL",
+        "overdue": true,
+        "hours_late": 4.0,
+        "overdue_class": "NOT_ARRIVED",
+        "appointment_id": null,
+        "dock_id": null,
+        "open_unloading_task_id": null,
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1020",
+            "expected_qty": 80,
+            "received_qty": 65
+          }
+        ]
+      },
+      {
+        "delivery_id": "DLV-000096",
+        "po_id": "PO-000096",
+        "supplier_id": "SUP-01",
+        "supplier_name": "Sahyadri Foods Pvt Ltd",
+        "expected_at": "2026-12-16T06:30:00Z",
+        "status": "SCHEDULED",
+        "overdue": true,
+        "hours_late": 3.0,
+        "overdue_class": "NOT_ARRIVED",
+        "appointment_id": "APT-000096",
+        "dock_id": "DOCK-1",
+        "open_unloading_task_id": null,
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1008",
+            "expected_qty": 80,
+            "received_qty": null
+          }
+        ]
+      },
+      {
+        "delivery_id": "DLV-000098",
+        "po_id": "PO-000098",
+        "supplier_id": "SUP-02",
+        "supplier_name": "Konkan Dairy Co-op",
+        "expected_at": "2026-12-16T07:30:00Z",
+        "status": "ARRIVED",
+        "overdue": true,
+        "hours_late": 2.0,
+        "overdue_class": "ARRIVED_WAITING",
+        "appointment_id": null,
+        "dock_id": null,
+        "open_unloading_task_id": null,
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1016",
+            "expected_qty": 100,
+            "received_qty": null
+          }
+        ]
+      },
+      {
+        "delivery_id": "DLV-000097",
+        "po_id": "PO-000097",
+        "supplier_id": "SUP-06",
+        "supplier_name": "Aarav Personal Care",
+        "expected_at": "2026-12-16T08:30:00Z",
+        "status": "EXPECTED",
+        "overdue": true,
+        "hours_late": 1.0,
+        "overdue_class": "NOT_ARRIVED",
+        "appointment_id": null,
+        "dock_id": null,
+        "open_unloading_task_id": null,
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1015",
+            "expected_qty": 60,
+            "received_qty": null
+          }
+        ]
+      },
+      {
+        "delivery_id": "DLV-000101",
+        "po_id": "PO-000101",
+        "supplier_id": "SUP-05",
+        "supplier_name": "Gangetic Household Products",
+        "expected_at": "2026-12-16T11:30:00Z",
+        "status": "SCHEDULED",
+        "overdue": false,
+        "hours_late": 0.0,
+        "overdue_class": "DUE_TODAY",
+        "appointment_id": "APT-000097",
+        "dock_id": "DOCK-2",
+        "open_unloading_task_id": null,
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1009",
+            "expected_qty": 90,
+            "received_qty": null
+          }
+        ]
+      },
+      {
+        "delivery_id": "DLV-000102",
+        "po_id": "PO-000102",
+        "supplier_id": "SUP-01",
+        "supplier_name": "Sahyadri Foods Pvt Ltd",
+        "expected_at": "2026-12-16T13:00:00Z",
+        "status": "EXPECTED",
+        "overdue": false,
+        "hours_late": 0.0,
+        "overdue_class": "DUE_TODAY",
+        "appointment_id": null,
+        "dock_id": null,
+        "open_unloading_task_id": null,
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1001",
+            "expected_qty": 100,
+            "received_qty": null
+          }
+        ]
+      },
+      {
+        "delivery_id": "DLV-000103",
+        "po_id": "PO-000103",
+        "supplier_id": "SUP-02",
+        "supplier_name": "Konkan Dairy Co-op",
+        "expected_at": "2026-12-16T14:30:00Z",
+        "status": "SCHEDULED",
+        "overdue": false,
+        "hours_late": 0.0,
+        "overdue_class": "DUE_TODAY",
+        "appointment_id": "APT-000098",
+        "dock_id": "DOCK-2",
+        "open_unloading_task_id": null,
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1017",
+            "expected_qty": 60,
+            "received_qty": null
+          }
+        ]
+      }
+    ],
+    "metrics": {
+      "due_today": 7,
+      "overdue": 4,
+      "total_listed": 7,
+      "missing_eta_count": 1
+    },
+    "missing": [
+      "DLV-000100 (Malabar Beverages Ltd): missing expected_at"
+    ],
+    "rule_description": "Due today = expected on current IST date and not RECEIVED/CANCELLED; Overdue = expected_at < as_of (including earlier days); PARTIAL stays due; missing expected_at listed separately.",
+    "source_refs": [
+      "tms_delivery",
+      "tms_appointment",
+      "erp_purchase_order"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-11 / EXT-01",
+        "target": "DLV-000099",
+        "reason": "DLV-000099 (Deccan Pharma Distributors) is 4.0h late and has not arrived; reschedule dock (ACT-11) or message contact (EXT-01)."
+      },
+      {
+        "action_code": "ACT-11 / EXT-01",
+        "target": "DLV-000096",
+        "reason": "DLV-000096 (Sahyadri Foods Pvt Ltd) is 3.0h late and has not arrived; reschedule dock (ACT-11) or message contact (EXT-01)."
+      },
+      {
+        "action_code": "ACT-12",
+        "target": "DLV-000098",
+        "reason": "DLV-000098 arrived and is waiting 2.0h without an unloading task."
+      }
+    ]
+  },
+  "INS-02": {
+    "status": "ok",
+    "capability": "INS-02",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "date": "2026-12-15"
+    },
+    "items": [
+      {
+        "kind": "RECEIVING",
+        "plan": 500,
+        "actual": 430,
+        "variance": -70,
+        "variance_pct": -14.0
+      },
+      {
+        "kind": "DISPATCH",
+        "plan": 430,
+        "actual": 430,
+        "variance": 0,
+        "variance_pct": 0.0
+      }
+    ],
+    "metrics": {
+      "receiving_actual": 430,
+      "dispatch_actual": 430,
+      "carried_over_orders": [],
+      "pending_deliveries": []
+    },
+    "missing": [],
+    "rule_description": "Compares actual RECEIPT movements and DISPATCHED order units on the IST calendar date against erp_daily_plan; missing plans and zero-plan percentages are never invented.",
+    "source_refs": [
+      "erp_daily_plan",
+      "wms_movement",
+      "erp_order"
+    ],
+    "recommendations": []
+  },
+  "INS-03": {
+    "status": "ok",
+    "capability": "INS-03",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "horizon_hours": 4.0
+    },
+    "items": [
+      {
+        "order_id": "SO-000559",
+        "customer_id": "CUS-01",
+        "customer_name": "Kalyan Mart",
+        "priority": "URGENT",
+        "status": "OPEN",
+        "cutoff_at": "2026-12-16T08:00:00Z",
+        "hours_left": -1.5,
+        "slot_id": null,
+        "open_pick_task_id": null,
+        "risk_reasons": [
+          "PAST_CUTOFF",
+          "NO_DISPATCH_SLOT"
+        ],
+        "short_stock_details": [],
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1001",
+            "sku_name": "Basmati Rice 5 kg",
+            "ordered_qty": 20,
+            "picked_committed": 0,
+            "provisional_alloc": 20,
+            "shortfall": 0
+          }
+        ]
+      },
+      {
+        "order_id": "SO-000560",
+        "customer_id": "CUS-02",
+        "customer_name": "Sai Provision Stores",
+        "priority": "HIGH",
+        "status": "PICKED",
+        "cutoff_at": "2026-12-16T12:00:00Z",
+        "hours_left": 2.5,
+        "slot_id": null,
+        "open_pick_task_id": null,
+        "risk_reasons": [
+          "DUE_SOON_NOT_PACKED",
+          "NO_DISPATCH_SLOT"
+        ],
+        "short_stock_details": [],
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1002",
+            "sku_name": "Whole Wheat Atta 5 kg",
+            "ordered_qty": 15,
+            "picked_committed": 15,
+            "provisional_alloc": 0,
+            "shortfall": 0
+          }
+        ]
+      },
+      {
+        "order_id": "SO-000561",
+        "customer_id": "CUS-03",
+        "customer_name": "Greenleaf Supermarket",
+        "priority": "HIGH",
+        "status": "OPEN",
+        "cutoff_at": "2026-12-16T12:30:00Z",
+        "hours_left": 3.0,
+        "slot_id": "DSP-000001",
+        "open_pick_task_id": null,
+        "risk_reasons": [
+          "DUE_SOON_NOT_PACKED",
+          "SHORT_STOCK"
+        ],
+        "short_stock_details": [
+          "Cow Ghee 500 ml short 25 (needs 25 unpicked, 0 provisionally available)"
+        ],
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1019",
+            "sku_name": "Cow Ghee 500 ml",
+            "ordered_qty": 25,
+            "picked_committed": 0,
+            "provisional_alloc": 0,
+            "shortfall": 25
+          }
+        ]
+      },
+      {
+        "order_id": "SO-000562",
+        "customer_id": "CUS-04",
+        "customer_name": "Om Sai Traders",
+        "priority": "NORMAL",
+        "status": "PACKED",
+        "cutoff_at": "2026-12-16T11:30:00Z",
+        "hours_left": 2.0,
+        "slot_id": null,
+        "open_pick_task_id": null,
+        "risk_reasons": [
+          "NO_DISPATCH_SLOT"
+        ],
+        "short_stock_details": [],
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1004",
+            "sku_name": "Sunflower Oil 1 L",
+            "ordered_qty": 18,
+            "picked_committed": 18,
+            "provisional_alloc": 0,
+            "shortfall": 0
+          }
+        ]
+      },
+      {
+        "order_id": "SO-000563",
+        "customer_id": "CUS-05",
+        "customer_name": "Lotus Retail",
+        "priority": "NORMAL",
+        "status": "OPEN",
+        "cutoff_at": "2026-12-16T17:30:00Z",
+        "hours_left": 8.0,
+        "slot_id": null,
+        "open_pick_task_id": null,
+        "risk_reasons": [
+          "NO_STAFFED_SHIFT_BEFORE_CUTOFF"
+        ],
+        "short_stock_details": [],
+        "lines": [
+          {
+            "line_no": 1,
+            "sku_id": "SKU-1003",
+            "sku_name": "Toor Dal 1 kg",
+            "ordered_qty": 12,
+            "picked_committed": 0,
+            "provisional_alloc": 12,
+            "shortfall": 0
+          }
+        ]
+      }
+    ],
+    "metrics": {
+      "at_risk_count": 5,
+      "unassessed_cutoff_count": 1
+    },
+    "missing": [
+      "SO-000564: cutoff_at missing (cutoff risk not assessed)."
+    ],
+    "rule_description": "Ranks open orders by priority -> cutoff -> order_id protecting ACTIVE pick commitments first; flags past cutoff, <horizon not packed, short stock, no slot, and no staffed shift.",
+    "source_refs": [
+      "erp_order",
+      "erp_order_line",
+      "v_sku_stock",
+      "wms_pick_commitment",
+      "tms_dispatch_slot",
+      "hr_roster"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-21",
+        "target": "SO-000559",
+        "reason": "SO-000559 (URGENT) needs a picking task."
+      },
+      {
+        "action_code": "ACT-23",
+        "target": "SO-000560",
+        "reason": "SO-000560 is PICKED and due in 2.5h; assign packing."
+      },
+      {
+        "action_code": "ACT-16 / ACT-20",
+        "target": "SO-000561",
+        "reason": "SO-000561 has short stock (Cow Ghee 500 ml short 25 (needs 25 unpicked, 0 provisionally available))."
+      }
+    ]
+  },
+  "INS-04": {
+    "status": "ok",
+    "capability": "INS-04",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "date": "2026-12-16"
+    },
+    "items": [
+      {
+        "sku_id": "SKU-1019",
+        "name": "Cow Ghee 500 ml",
+        "on_hand": 900,
+        "usable": 0,
+        "expired": 0,
+        "quarantined": 900,
+        "damaged": 0,
+        "return_pending": 0,
+        "on_hold": 0,
+        "staged": 0,
+        "reserved": 25,
+        "available": -25,
+        "min_level": 63,
+        "shortfall": 88,
+        "is_low_sku": true,
+        "wh2_qty": 75,
+        "open_transfer_qty": 0,
+        "open_qc_tasks": [],
+        "pick_bin": {
+          "bin_id": "PCK-B-07",
+          "usable_qty": 0,
+          "min_units": 25,
+          "capacity_units": 100,
+          "usable_reserve_qty": 0,
+          "open_replenishment_qty": 0,
+          "open_replenishment_task_id": null,
+          "is_low": true,
+          "suggested_replenish_qty": 0
+        }
+      },
+      {
+        "sku_id": "SKU-1010",
+        "name": "Floor Cleaner 1 L",
+        "on_hand": 17,
+        "usable": 17,
+        "expired": 0,
+        "quarantined": 0,
+        "damaged": 0,
+        "return_pending": 0,
+        "on_hold": 0,
+        "staged": 0,
+        "reserved": 0,
+        "available": 17,
+        "min_level": 35,
+        "shortfall": 18,
+        "is_low_sku": true,
+        "wh2_qty": 123,
+        "open_transfer_qty": 0,
+        "open_qc_tasks": [],
+        "pick_bin": {
+          "bin_id": "PCK-A-10",
+          "usable_qty": 17,
+          "min_units": 25,
+          "capacity_units": 100,
+          "usable_reserve_qty": 0,
+          "open_replenishment_qty": 0,
+          "open_replenishment_task_id": null,
+          "is_low": true,
+          "suggested_replenish_qty": 0
+        }
+      },
+      {
+        "sku_id": "SKU-1011",
+        "name": "Laundry Detergent 1 kg",
+        "on_hand": 122,
+        "usable": 92,
+        "expired": 0,
+        "quarantined": 0,
+        "damaged": 0,
+        "return_pending": 0,
+        "on_hold": 30,
+        "staged": 0,
+        "reserved": 6,
+        "available": 86,
+        "min_level": 112,
+        "shortfall": 26,
+        "is_low_sku": true,
+        "wh2_qty": 129,
+        "open_transfer_qty": 0,
+        "open_qc_tasks": [],
+        "pick_bin": {
+          "bin_id": "PCK-A-11",
+          "usable_qty": 92,
+          "min_units": 35,
+          "capacity_units": 140,
+          "usable_reserve_qty": 0,
+          "open_replenishment_qty": 0,
+          "open_replenishment_task_id": null,
+          "is_low": false,
+          "suggested_replenish_qty": 0
+        }
+      },
+      {
+        "sku_id": "SKU-1008",
+        "name": "Instant Coffee 100 g",
+        "on_hand": 234,
+        "usable": 234,
+        "expired": 0,
+        "quarantined": 0,
+        "damaged": 0,
+        "return_pending": 0,
+        "on_hold": 0,
+        "staged": 0,
+        "reserved": 0,
+        "available": 234,
+        "min_level": 42,
+        "shortfall": 0,
+        "is_low_sku": false,
+        "wh2_qty": 0,
+        "open_transfer_qty": 0,
+        "open_qc_tasks": [],
+        "pick_bin": {
+          "bin_id": "PCK-A-08",
+          "usable_qty": 10,
+          "min_units": 20,
+          "capacity_units": 80,
+          "usable_reserve_qty": 224,
+          "open_replenishment_qty": 0,
+          "open_replenishment_task_id": null,
+          "is_low": true,
+          "suggested_replenish_qty": 70
+        }
+      },
+      {
+        "sku_id": "SKU-1016",
+        "name": "UHT Toned Milk 1 L",
+        "on_hand": 993,
+        "usable": 993,
+        "expired": 0,
+        "quarantined": 0,
+        "damaged": 0,
+        "return_pending": 0,
+        "on_hold": 0,
+        "staged": 0,
+        "reserved": 0,
+        "available": 993,
+        "min_level": 385,
+        "shortfall": 0,
+        "is_low_sku": false,
+        "wh2_qty": 0,
+        "open_transfer_qty": 0,
+        "open_qc_tasks": [],
+        "pick_bin": {
+          "bin_id": "PCK-B-04",
+          "usable_qty": 25,
+          "min_units": 60,
+          "capacity_units": 240,
+          "usable_reserve_qty": 968,
+          "open_replenishment_qty": 0,
+          "open_replenishment_task_id": null,
+          "is_low": true,
+          "suggested_replenish_qty": 215
+        }
+      },
+      {
+        "sku_id": "SKU-1015",
+        "name": "Hand Sanitiser 100 ml",
+        "on_hand": 1012,
+        "usable": 1012,
+        "expired": 0,
+        "quarantined": 0,
+        "damaged": 0,
+        "return_pending": 0,
+        "on_hold": 0,
+        "staged": 0,
+        "reserved": 0,
+        "available": 1012,
+        "min_level": 28,
+        "shortfall": 0,
+        "is_low_sku": false,
+        "wh2_qty": 68,
+        "open_transfer_qty": 0,
+        "open_qc_tasks": [],
+        "pick_bin": {
+          "bin_id": "PCK-B-03",
+          "usable_qty": 12,
+          "min_units": 22,
+          "capacity_units": 90,
+          "usable_reserve_qty": 1000,
+          "open_replenishment_qty": 0,
+          "open_replenishment_task_id": null,
+          "is_low": true,
+          "suggested_replenish_qty": 78
+        }
+      },
+      {
+        "sku_id": "SKU-1022",
+        "name": "Cough Syrup 100 ml",
+        "on_hand": 1117,
+        "usable": 1117,
+        "expired": 0,
+        "quarantined": 0,
+        "damaged": 0,
+        "return_pending": 0,
+        "on_hold": 0,
+        "staged": 0,
+        "reserved": 0,
+        "available": 1117,
+        "min_level": 42,
+        "shortfall": 0,
+        "is_low_sku": false,
+        "wh2_qty": 40,
+        "open_transfer_qty": 0,
+        "open_qc_tasks": [],
+        "pick_bin": {
+          "bin_id": "PCK-B-10",
+          "usable_qty": 10,
+          "min_units": 22,
+          "capacity_units": 90,
+          "usable_reserve_qty": 1107,
+          "open_replenishment_qty": 30,
+          "open_replenishment_task_id": "TSK-000010",
+          "is_low": true,
+          "suggested_replenish_qty": 50
+        }
+      }
+    ],
+    "metrics": {
+      "flagged_count": 7,
+      "low_pick_bins": 6
+    },
+    "missing": [],
+    "rule_description": "available = usable - open_order_demand; SKU flagged when available <= 0 or < min_level; pick bin flagged when usable_qty < min_units.",
+    "source_refs": [
+      "v_sku_stock",
+      "v_pick_bin_status",
+      "v_commitment",
+      "wms_wh2_stock"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-20",
+        "target": "SKU-1019",
+        "reason": "No reserve stock in WH-01 for Cow Ghee 500 ml; WH-02 holds 75 units (transfer via ACT-20 if non-perishable)."
+      },
+      {
+        "action_code": "ACT-20",
+        "target": "SKU-1010",
+        "reason": "No reserve stock in WH-01 for Floor Cleaner 1 L; WH-02 holds 123 units (transfer via ACT-20 if non-perishable)."
+      },
+      {
+        "action_code": "ACT-16",
+        "target": "PCK-A-08",
+        "sku_id": "SKU-1008",
+        "source_bin": "RSV-A-08",
+        "suggested_qty": 70,
+        "suggested_operator": "Meera Kulkarni",
+        "reason": "Pick bin PCK-A-08 (Instant Coffee 100 g) is at 10/20 min; reserve RSV-A-08 has 224 usable and Meera Kulkarni has 7.0h free."
+      }
+    ]
+  },
+  "INS-05": {
+    "status": "ok",
+    "capability": "INS-05",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "threshold_pct": 85.0
+    },
+    "items": [
+      {
+        "zone_code": "RSV-B",
+        "zone_type": "RESERVE",
+        "units": 9000,
+        "capacity_units": 10000,
+        "fill_pct": 90.0,
+        "bins_occupied": 18,
+        "bins_total": 20,
+        "free_units": 1000,
+        "near_full": true
+      },
+      {
+        "zone_code": "PCK-A",
+        "zone_type": "PICK",
+        "units": 1714,
+        "capacity_units": 1970,
+        "fill_pct": 87.0,
+        "bins_occupied": 12,
+        "bins_total": 12,
+        "free_units": 256,
+        "near_full": true
+      }
+    ],
+    "metrics": {
+      "near_full_count": 2,
+      "held_zones": [
+        {
+          "zone_code": "QTN",
+          "zone_type": "QUARANTINE",
+          "units": 2700,
+          "capacity_units": 3000,
+          "fill_pct": 90.0,
+          "bins_occupied": 9,
+          "bins_total": 10,
+          "free_units": 300,
+          "near_full": true
+        },
+        {
+          "zone_code": "DMG",
+          "zone_type": "DAMAGED",
+          "units": 65,
+          "capacity_units": 1800,
+          "fill_pct": 3.6,
+          "bins_occupied": 2,
+          "bins_total": 6,
+          "free_units": 1735,
+          "near_full": false
+        },
+        {
+          "zone_code": "HLD",
+          "zone_type": "DISCREPANCY",
+          "units": 30,
+          "capacity_units": 1200,
+          "fill_pct": 2.5,
+          "bins_occupied": 1,
+          "bins_total": 4,
+          "free_units": 1170,
+          "near_full": false
+        },
+        {
+          "zone_code": "RET",
+          "zone_type": "RETURNS",
+          "units": 30,
+          "capacity_units": 1600,
+          "fill_pct": 1.9,
+          "bins_occupied": 3,
+          "bins_total": 8,
+          "free_units": 1570,
+          "near_full": false
+        },
+        {
+          "zone_code": "STG",
+          "zone_type": "STAGING",
+          "units": 65,
+          "capacity_units": 3600,
+          "fill_pct": 1.8,
+          "bins_occupied": 1,
+          "bins_total": 6,
+          "free_units": 3535,
+          "near_full": false
+        }
+      ],
+      "quarantine_qc_status": [
+        {
+          "sku_name": "Antacid Chewable Tablets Strip",
+          "qty": 900,
+          "qc_already_assigned": false,
+          "assigned_to": null
+        },
+        {
+          "sku_name": "Cow Ghee 500 ml",
+          "qty": 900,
+          "qc_already_assigned": false,
+          "assigned_to": null
+        },
+        {
+          "sku_name": "Salted Butter 100 g",
+          "qty": 900,
+          "qc_already_assigned": false,
+          "assigned_to": null
+        }
+      ]
+    },
+    "missing": [],
+    "rule_description": "Only PICK and RESERVE zones count toward storage fullness (flagged >= 85.0%); held/staging zones are listed separately.",
+    "source_refs": [
+      "v_zone_fill",
+      "task_task"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-20",
+        "target": "RSV-B",
+        "reason": "Zone RSV-B is at 90.0% (9000/10000); move slow-moving stock to an emptier reserve bin or WH-02."
+      },
+      {
+        "action_code": "ACT-20",
+        "target": "PCK-A",
+        "reason": "Zone PCK-A is at 87.0% (1714/1970); move slow-moving stock to an emptier reserve bin or WH-02."
+      }
+    ]
+  },
+  "INS-06": {
+    "status": "ok",
+    "capability": "INS-06",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "ageing_days": 60,
+      "slow_days": 14,
+      "near_expiry_days": 30
+    },
+    "items": [
+      {
+        "sku_id": "SKU-1016",
+        "sku_name": "UHT Toned Milk 1 L",
+        "batch_id": "LOT-261101-128",
+        "bin_id": "RSV-A-16",
+        "zone_code": "RSV-A",
+        "qty": 30,
+        "received_date": "2026-11-01",
+        "age_days": 45,
+        "expiry_date": "2026-12-22",
+        "days_left": 6,
+        "flags": [
+          "NEAR_EXPIRY"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1017",
+        "sku_name": "Salted Butter 100 g",
+        "batch_id": "LOT-261101-129",
+        "bin_id": "RSV-A-03",
+        "zone_code": "RSV-A",
+        "qty": 30,
+        "received_date": "2026-11-01",
+        "age_days": 45,
+        "expiry_date": "2026-12-28",
+        "days_left": 12,
+        "flags": [
+          "NEAR_EXPIRY"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1020",
+        "sku_name": "Paracetamol 500 mg Strip (10)",
+        "batch_id": "LOT-261101-130",
+        "bin_id": "RSV-A-19",
+        "zone_code": "RSV-A",
+        "qty": 30,
+        "received_date": "2026-11-01",
+        "age_days": 45,
+        "expiry_date": "2027-01-04",
+        "days_left": 19,
+        "flags": [
+          "NEAR_EXPIRY"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1024",
+        "sku_name": "Vitamin C Tablets Tube (20)",
+        "batch_id": "LOT-261101-131",
+        "bin_id": "RSV-A-13",
+        "zone_code": "RSV-A",
+        "qty": 30,
+        "received_date": "2026-11-01",
+        "age_days": 45,
+        "expiry_date": "2027-01-12",
+        "days_left": 27,
+        "flags": [
+          "NEAR_EXPIRY"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1022",
+        "sku_name": "Cough Syrup 100 ml",
+        "batch_id": "LOT-261206-074",
+        "bin_id": "RSV-A-09",
+        "zone_code": "RSV-A",
+        "qty": 52,
+        "received_date": "2026-12-06",
+        "age_days": 10,
+        "expiry_date": "2027-03-08",
+        "days_left": 82,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1022",
+        "sku_name": "Cough Syrup 100 ml",
+        "batch_id": "LOT-261210-159",
+        "bin_id": "RSV-B-11",
+        "zone_code": "RSV-B",
+        "qty": 500,
+        "received_date": "2026-12-10",
+        "age_days": 6,
+        "expiry_date": "2027-03-26",
+        "days_left": 100,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1022",
+        "sku_name": "Cough Syrup 100 ml",
+        "batch_id": "LOT-261031-022",
+        "bin_id": "PCK-B-10",
+        "zone_code": "PCK-B",
+        "qty": 10,
+        "received_date": "2026-10-31",
+        "age_days": 46,
+        "expiry_date": "2027-04-08",
+        "days_left": 113,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1022",
+        "sku_name": "Cough Syrup 100 ml",
+        "batch_id": "LOT-261031-022",
+        "bin_id": "RSV-B-06",
+        "zone_code": "RSV-B",
+        "qty": 500,
+        "received_date": "2026-10-31",
+        "age_days": 46,
+        "expiry_date": "2027-04-08",
+        "days_left": 113,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1022",
+        "sku_name": "Cough Syrup 100 ml",
+        "batch_id": "LOT-261207-082",
+        "bin_id": "RSV-A-09",
+        "zone_code": "RSV-A",
+        "qty": 55,
+        "received_date": "2026-12-07",
+        "age_days": 9,
+        "expiry_date": "2027-04-09",
+        "days_left": 114,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1001",
+        "sku_name": "Basmati Rice 5 kg",
+        "batch_id": "LOT-260916-001",
+        "bin_id": "PCK-A-01",
+        "zone_code": "PCK-A",
+        "qty": 134,
+        "received_date": "2026-09-16",
+        "age_days": 91,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "AGEING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1001",
+        "sku_name": "Basmati Rice 5 kg",
+        "batch_id": "LOT-260916-001",
+        "bin_id": "RSV-A-01",
+        "zone_code": "RSV-A",
+        "qty": 1,
+        "received_date": "2026-09-16",
+        "age_days": 91,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "AGEING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1004",
+        "sku_name": "Sunflower Oil 1 L",
+        "batch_id": "LOT-260928-004",
+        "bin_id": "PCK-A-04",
+        "zone_code": "PCK-A",
+        "qty": 101,
+        "received_date": "2026-09-28",
+        "age_days": 79,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "AGEING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1004",
+        "sku_name": "Sunflower Oil 1 L",
+        "batch_id": "LOT-260928-004",
+        "bin_id": "RSV-A-04",
+        "zone_code": "RSV-A",
+        "qty": 20,
+        "received_date": "2026-09-28",
+        "age_days": 79,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "AGEING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1002",
+        "sku_name": "Whole Wheat Atta 5 kg",
+        "batch_id": "LOT-261006-002",
+        "bin_id": "PCK-A-02",
+        "zone_code": "PCK-A",
+        "qty": 143,
+        "received_date": "2026-10-06",
+        "age_days": 71,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "AGEING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1002",
+        "sku_name": "Whole Wheat Atta 5 kg",
+        "batch_id": "LOT-261006-002",
+        "bin_id": "RSV-A-02",
+        "zone_code": "RSV-A",
+        "qty": 37,
+        "received_date": "2026-10-06",
+        "age_days": 71,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "AGEING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1015",
+        "sku_name": "Hand Sanitiser 100 ml",
+        "batch_id": "LOT-261109-015",
+        "bin_id": "PCK-B-03",
+        "zone_code": "PCK-B",
+        "qty": 12,
+        "received_date": "2026-11-09",
+        "age_days": 37,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1008",
+        "sku_name": "Instant Coffee 100 g",
+        "batch_id": "LOT-261114-008",
+        "bin_id": "PCK-A-08",
+        "zone_code": "PCK-A",
+        "qty": 10,
+        "received_date": "2026-11-14",
+        "age_days": 32,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1008",
+        "sku_name": "Instant Coffee 100 g",
+        "batch_id": "LOT-261114-008",
+        "bin_id": "RSV-A-08",
+        "zone_code": "RSV-A",
+        "qty": 23,
+        "received_date": "2026-11-14",
+        "age_days": 32,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1008",
+        "sku_name": "Instant Coffee 100 g",
+        "batch_id": "LOT-261126-026",
+        "bin_id": "RSV-A-08",
+        "zone_code": "RSV-A",
+        "qty": 79,
+        "received_date": "2026-11-26",
+        "age_days": 20,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1010",
+        "sku_name": "Floor Cleaner 1 L",
+        "batch_id": "LOT-261126-027",
+        "bin_id": "PCK-A-10",
+        "zone_code": "PCK-A",
+        "qty": 10,
+        "received_date": "2026-11-26",
+        "age_days": 20,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1008",
+        "sku_name": "Instant Coffee 100 g",
+        "batch_id": "LOT-261126-028",
+        "bin_id": "RSV-A-08",
+        "zone_code": "RSV-A",
+        "qty": 36,
+        "received_date": "2026-11-26",
+        "age_days": 20,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1010",
+        "sku_name": "Floor Cleaner 1 L",
+        "batch_id": "LOT-261130-042",
+        "bin_id": "PCK-A-10",
+        "zone_code": "PCK-A",
+        "qty": 7,
+        "received_date": "2026-11-30",
+        "age_days": 16,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1008",
+        "sku_name": "Instant Coffee 100 g",
+        "batch_id": "LOT-261130-043",
+        "bin_id": "RSV-A-08",
+        "zone_code": "RSV-A",
+        "qty": 37,
+        "received_date": "2026-11-30",
+        "age_days": 16,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1015",
+        "sku_name": "Hand Sanitiser 100 ml",
+        "batch_id": "LOT-261204-066",
+        "bin_id": "RSV-B-07",
+        "zone_code": "RSV-B",
+        "qty": 500,
+        "received_date": "2026-12-04",
+        "age_days": 12,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1015",
+        "sku_name": "Hand Sanitiser 100 ml",
+        "batch_id": "LOT-261210-154",
+        "bin_id": "RSV-B-04",
+        "zone_code": "RSV-B",
+        "qty": 500,
+        "received_date": "2026-12-10",
+        "age_days": 6,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      },
+      {
+        "sku_id": "SKU-1008",
+        "sku_name": "Instant Coffee 100 g",
+        "batch_id": "LOT-261212-105",
+        "bin_id": "RSV-A-08",
+        "zone_code": "RSV-A",
+        "qty": 49,
+        "received_date": "2026-12-12",
+        "age_days": 4,
+        "expiry_date": null,
+        "days_left": null,
+        "flags": [
+          "SLOW_MOVING"
+        ],
+        "stock_status": "AVAILABLE"
+      }
+    ],
+    "metrics": {
+      "expired_count": 2,
+      "expired_items": [
+        {
+          "sku_id": "SKU-1021",
+          "sku_name": "ORS Electrolyte Sachet",
+          "batch_id": "LOT-260912-127",
+          "bin_id": "RSV-A-11",
+          "zone_code": "RSV-A",
+          "qty": 45,
+          "received_date": "2026-09-12",
+          "age_days": 95,
+          "expiry_date": "2026-12-12",
+          "days_left": -4,
+          "flags": [
+            "AGEING",
+            "EXPIRED"
+          ],
+          "stock_status": "EXPIRED"
+        },
+        {
+          "sku_id": "SKU-1018",
+          "sku_name": "Processed Cheese Slices 200 g",
+          "batch_id": "LOT-260917-126",
+          "bin_id": "PCK-B-06",
+          "zone_code": "PCK-B",
+          "qty": 20,
+          "received_date": "2026-09-17",
+          "age_days": 90,
+          "expiry_date": "2026-12-15",
+          "days_left": -1,
+          "flags": [
+            "AGEING",
+            "EXPIRED"
+          ],
+          "stock_status": "EXPIRED"
+        }
+      ],
+      "flagged_active_count": 26
+    },
+    "missing": [
+      "LOT-261125-133 (RSV-A-15): missing received_date (ageing not assessed).",
+      "LOT-261206-132 (SKU-1023): perishable batch missing expiry_date (held)."
+    ],
+    "rule_description": "Ageing > 60d; near-expiry 0..30d; expired < 2026-12-16 (separate list); slow-moving = no picks in 14d.",
+    "source_refs": [
+      "v_stock_detail",
+      "wms_pick_line"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-19",
+        "target": "LOT-260912-127",
+        "bin_id": "RSV-A-11",
+        "reason": "Expired batch LOT-260912-127 (ORS Electrolyte Sachet, 45 units in RSV-A-11) should be moved via ACT-19 disposal/quarantine."
+      },
+      {
+        "action_code": "ACT-22 / ACT-20",
+        "target": "SKU-1016",
+        "reason": "Batch LOT-261101-128 (UHT Toned Milk 1 L) expires in 6 days; prioritize open orders (ACT-22) or relocate (ACT-20)."
+      }
+    ]
+  },
+  "INS-07": {
+    "status": "ok",
+    "capability": "INS-07",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "days": 14,
+      "recount_threshold_pct": 10.0
+    },
+    "items": [
+      {
+        "cnt_id": "CNT-000003",
+        "sku_id": "SKU-1001",
+        "sku_name": "Basmati Rice 5 kg",
+        "bin_id": "PCK-A-01",
+        "completed_at": "2026-12-15T10:30:00Z",
+        "counted_by": "EMP-07",
+        "counter_name": "Farhan Sheikh",
+        "expected_qty": 240,
+        "counted_qty": 216,
+        "variance": -24,
+        "variance_pct": -10.0,
+        "needs_recount": true,
+        "open_adjustment_id": null
+      },
+      {
+        "cnt_id": "CNT-000004",
+        "sku_id": "SKU-1003",
+        "sku_name": "Toor Dal 1 kg",
+        "bin_id": "PCK-A-03",
+        "completed_at": "2026-12-15T11:30:00Z",
+        "counted_by": "EMP-07",
+        "counter_name": "Farhan Sheikh",
+        "expected_qty": 160,
+        "counted_qty": 152,
+        "variance": -8,
+        "variance_pct": -5.0,
+        "needs_recount": false,
+        "open_adjustment_id": "ADJ-000001"
+      },
+      {
+        "cnt_id": "CNT-000005",
+        "sku_id": "SKU-1004",
+        "sku_name": "Sunflower Oil 1 L",
+        "bin_id": "PCK-A-04",
+        "completed_at": "2026-12-15T06:30:00Z",
+        "counted_by": "EMP-02",
+        "counter_name": "Shreya Bhatt",
+        "expected_qty": 200,
+        "counted_qty": 194,
+        "variance": -6,
+        "variance_pct": -3.0,
+        "needs_recount": false,
+        "open_adjustment_id": null
+      }
+    ],
+    "metrics": {
+      "discrepancy_count": 3,
+      "completed_pairs_checked": 4
+    },
+    "missing": [],
+    "rule_description": "Checks latest COMPLETED count per (SKU, bin) in last 14 days; any non-zero difference is flagged (D20); >= 10.0% recommends recount.",
+    "source_refs": [
+      "wms_count",
+      "wms_adjustment_request"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-17",
+        "target": "PCK-A-01",
+        "reason": "PCK-A-01 (Basmati Rice 5 kg) variance -24 (-10.0%) >= 10.0%; recount first."
+      },
+      {
+        "action_code": "ACT-18",
+        "target": "CNT-000005",
+        "reason": "PCK-A-04 (Sunflower Oil 1 L) verified variance -6; raise adjustment request."
+      }
+    ]
+  },
+  "INS-08": {
+    "status": "missing_data",
+    "capability": "INS-08",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "start_date": "2026-12-15",
+      "end_date": "2026-12-15",
+      "prior_7d": "2026-12-08..2026-12-14"
+    },
+    "items": [
+      {
+        "staff_id": "EMP-03",
+        "full_name": "Vikram Joshi",
+        "units": 122,
+        "hours_logged": 2.17,
+        "units_per_hour": 56.2,
+        "lines_total": 12,
+        "lines_ok": 12,
+        "accuracy_pct": 100.0
+      },
+      {
+        "staff_id": "EMP-05",
+        "full_name": "Karan Mehta",
+        "units": 109,
+        "hours_logged": 1.73,
+        "units_per_hour": 63.0,
+        "lines_total": 12,
+        "lines_ok": 10,
+        "accuracy_pct": 83.3
+      },
+      {
+        "staff_id": "EMP-06",
+        "full_name": "Aditi Sharma",
+        "units": 70,
+        "hours_logged": 2.0,
+        "units_per_hour": 35.0,
+        "lines_total": 1,
+        "lines_ok": 1,
+        "accuracy_pct": 100.0
+      },
+      {
+        "staff_id": "EMP-07",
+        "full_name": "Farhan Sheikh",
+        "units": 70,
+        "hours_logged": 1.12,
+        "units_per_hour": 62.5,
+        "lines_total": 10,
+        "lines_ok": 10,
+        "accuracy_pct": 100.0
+      },
+      {
+        "staff_id": "EMP-09",
+        "full_name": "Ravi Chauhan",
+        "units": 129,
+        "hours_logged": 0.0,
+        "units_per_hour": null,
+        "lines_total": 14,
+        "lines_ok": 14,
+        "accuracy_pct": 100.0
+      }
+    ],
+    "metrics": {
+      "team": {
+        "units": 500,
+        "hours_logged": 7.02,
+        "units_per_hour": 71.2,
+        "lines_total": 49,
+        "lines_ok": 47,
+        "accuracy_pct": 95.9
+      },
+      "prior_7d_team": {
+        "units": 3380,
+        "hours_logged": 60.61,
+        "units_per_hour": 55.8,
+        "lines_total": 365,
+        "lines_ok": 353,
+        "accuracy_pct": 96.7
+      },
+      "standard_rate_per_hour": 60.0,
+      "note": "Order mix can affect per-shift picking rates."
+    },
+    "missing": [
+      "Ravi Chauhan (EMP-09): 0 picking hours logged (rate cannot calculate)."
+    ],
+    "rule_description": "Units/hour = picked units / logged PICK hours; Accuracy = error-free lines / total lines; zero hours reported as cannot calculate.",
+    "source_refs": [
+      "wms_pick_line",
+      "hr_labour_log",
+      "task_type_ref"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-27 / ACT-28",
+        "target": "EMP-06",
+        "reason": "Aditi Sharma picked at 35.0 u/h vs standard 60.0 u/h; check equipment (ACT-28) or reassign (ACT-27)."
+      }
+    ]
+  },
+  "INS-09": {
+    "status": "ok",
+    "capability": "INS-09",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "date": "2026-12-16"
+    },
+    "items": [
+      {
+        "shift_code": "MORNING",
+        "skill": "FORKLIFT",
+        "available_headcount": 2,
+        "min_headcount": 1,
+        "capacity_hours": 7.0,
+        "workload_hours": 0.81,
+        "utilisation_pct": 11.6,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "MORNING",
+        "skill": "LOADING",
+        "available_headcount": 2,
+        "min_headcount": 0,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": null,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "MORNING",
+        "skill": "PACKING",
+        "available_headcount": 2,
+        "min_headcount": 1,
+        "capacity_hours": 7.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": 0.0,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "MORNING",
+        "skill": "PICKING",
+        "available_headcount": 3,
+        "min_headcount": 2,
+        "capacity_hours": 7.0,
+        "workload_hours": 0.33,
+        "utilisation_pct": 4.7,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "MORNING",
+        "skill": "QC",
+        "available_headcount": 1,
+        "min_headcount": 0,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": null,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "MORNING",
+        "skill": "RECEIVING",
+        "available_headcount": 1,
+        "min_headcount": 1,
+        "capacity_hours": 7.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": 0.0,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "MORNING",
+        "skill": "RETURNS",
+        "available_headcount": 1,
+        "min_headcount": 0,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": null,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "MORNING",
+        "skill": "SUPERVISION",
+        "available_headcount": 1,
+        "min_headcount": 1,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": null,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "COUNTING",
+        "available_headcount": 0,
+        "min_headcount": 0,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.03,
+        "utilisation_pct": null,
+        "status": "OVERLOADED",
+        "overloaded": true
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "FORKLIFT",
+        "available_headcount": 2,
+        "min_headcount": 1,
+        "capacity_hours": 7.0,
+        "workload_hours": 0.3,
+        "utilisation_pct": 4.3,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "LOADING",
+        "available_headcount": 1,
+        "min_headcount": 0,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": null,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "PACKING",
+        "available_headcount": 1,
+        "min_headcount": 1,
+        "capacity_hours": 7.0,
+        "workload_hours": 0.1,
+        "utilisation_pct": 1.4,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "PICKING",
+        "available_headcount": 1,
+        "min_headcount": 2,
+        "capacity_hours": 0.0,
+        "workload_hours": 2.67,
+        "utilisation_pct": null,
+        "status": "UNDERSTAFFED",
+        "overloaded": true
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "QC",
+        "available_headcount": 1,
+        "min_headcount": 0,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.25,
+        "utilisation_pct": null,
+        "status": "OVERLOADED",
+        "overloaded": true
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "RECEIVING",
+        "available_headcount": 2,
+        "min_headcount": 1,
+        "capacity_hours": 7.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": 0.0,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "RETURNS",
+        "available_headcount": 1,
+        "min_headcount": 0,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": null,
+        "status": "OK",
+        "overloaded": false
+      },
+      {
+        "shift_code": "EVENING",
+        "skill": "SUPERVISION",
+        "available_headcount": 1,
+        "min_headcount": 1,
+        "capacity_hours": 0.0,
+        "workload_hours": 0.0,
+        "utilisation_pct": null,
+        "status": "OK",
+        "overloaded": false
+      }
+    ],
+    "metrics": {
+      "on_leave": [
+        {
+          "staff_id": "EMP-06",
+          "full_name": "Aditi Sharma",
+          "shift_code": "EVENING"
+        },
+        {
+          "staff_id": "EMP-07",
+          "full_name": "Farhan Sheikh",
+          "shift_code": "EVENING"
+        }
+      ],
+      "warn_util_pct": 85.0
+    },
+    "missing": [],
+    "rule_description": "Headcount checks eligibility vs minimum; capacity counts primary-skill hours once; workload = open tasks + unstarted due orders without double counting; warning >= 85.0%.",
+    "source_refs": [
+      "v_shift_skill_staff",
+      "hr_min_headcount",
+      "hr_roster",
+      "task_task",
+      "erp_order"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-27",
+        "target": "EVENING/COUNTING",
+        "reason": "EVENING COUNTING is OVERLOADED (0/0 staff, 0.03h/0.0h)."
+      },
+      {
+        "action_code": "ACT-27",
+        "target": "EVENING/PICKING",
+        "reason": "EVENING PICKING is UNDERSTAFFED (1/2 staff, 2.67h/0.0h)."
+      },
+      {
+        "action_code": "ACT-27",
+        "target": "EVENING/QC",
+        "reason": "EVENING QC is OVERLOADED (1/0 staff, 0.25h/0.0h)."
+      }
+    ]
+  },
+  "INS-10": {
+    "status": "ok",
+    "capability": "INS-10",
+    "as_of": "2026-12-16T09:30:00Z",
+    "business_date": "2026-12-16",
+    "period": {
+      "date": "2026-12-16"
+    },
+    "items": [
+      {
+        "rank_tier": 1,
+        "deadline": "2026-12-16T08:30:00Z",
+        "display_deadline": "2026-12-16T08:30:00Z",
+        "priority_rank": 0,
+        "source_insight": "TICKET",
+        "target_id": "TKT-000001",
+        "title": "CRITICAL SAFETY ticket on PCK-A",
+        "reason": "Oil spill near aisle PCK-A-04",
+        "recommended_action": "ACT-29"
+      },
+      {
+        "rank_tier": 2,
+        "deadline": "2026-12-16T05:30:00Z",
+        "display_deadline": "2026-12-16T05:30:00Z",
+        "priority_rank": 1,
+        "source_insight": "INS-01",
+        "target_id": "DLV-000099",
+        "title": "Overdue delivery DLV-000099 (Deccan Pharma Distributors)",
+        "reason": "4.0h late (NOT_ARRIVED).",
+        "recommended_action": "ACT-11 / EXT-01"
+      },
+      {
+        "rank_tier": 2,
+        "deadline": "2026-12-16T06:30:00Z",
+        "display_deadline": "2026-12-16T06:30:00Z",
+        "priority_rank": 1,
+        "source_insight": "INS-01",
+        "target_id": "DLV-000096",
+        "title": "Overdue delivery DLV-000096 (Sahyadri Foods Pvt Ltd)",
+        "reason": "3.0h late (NOT_ARRIVED).",
+        "recommended_action": "ACT-11 / EXT-01"
+      },
+      {
+        "rank_tier": 2,
+        "deadline": "2026-12-16T07:30:00Z",
+        "display_deadline": "2026-12-16T07:30:00Z",
+        "priority_rank": 1,
+        "source_insight": "INS-01",
+        "target_id": "DLV-000098",
+        "title": "Overdue delivery DLV-000098 (Konkan Dairy Co-op)",
+        "reason": "2.0h late (ARRIVED_WAITING).",
+        "recommended_action": "ACT-12"
+      },
+      {
+        "rank_tier": 2,
+        "deadline": "2026-12-16T08:00:00Z",
+        "display_deadline": "2026-12-16T08:00:00Z",
+        "priority_rank": 0,
+        "source_insight": "INS-03",
+        "target_id": "SO-000559",
+        "title": "Order SO-000559 past cutoff",
+        "reason": "PAST_CUTOFF, NO_DISPATCH_SLOT",
+        "recommended_action": "ACT-21 / ACT-22"
+      },
+      {
+        "rank_tier": 2,
+        "deadline": "2026-12-16T08:00:00Z",
+        "display_deadline": "2026-12-16T08:00:00Z",
+        "priority_rank": 1,
+        "source_insight": "OVERDUE_TASK",
+        "target_id": "TSK-000008",
+        "title": "Overdue task Overdue putaway STG-01",
+        "reason": "Due 2026-12-16T08:00:00Z (assigned EMP-09).",
+        "recommended_action": "ACT-29"
+      },
+      {
+        "rank_tier": 2,
+        "deadline": "2026-12-16T08:30:00Z",
+        "display_deadline": "2026-12-16T08:30:00Z",
+        "priority_rank": 1,
+        "source_insight": "INS-01",
+        "target_id": "DLV-000097",
+        "title": "Overdue delivery DLV-000097 (Aarav Personal Care)",
+        "reason": "1.0h late (NOT_ARRIVED).",
+        "recommended_action": "ACT-11 / EXT-01"
+      }
+    ],
+    "metrics": {
+      "total_candidates": 22,
+      "returned": 7
+    },
+    "missing": [],
+    "rule_description": "Ranks: (1) CRITICAL/HIGH tickets, (2) missed deadlines (overdue deliveries, past-cutoff orders, overdue tasks), (3) at-risk orders, (4) stock-outs affecting open orders, (5) other operational risks; ties by deadline then priority.",
+    "source_refs": [
+      "task_ticket",
+      "task_task",
+      "INS-01..INS-09"
+    ],
+    "recommendations": [
+      {
+        "action_code": "ACT-29",
+        "target": "TKT-000001",
+        "reason": "CRITICAL SAFETY ticket on PCK-A: Oil spill near aisle PCK-A-04"
+      },
+      {
+        "action_code": "ACT-11 / EXT-01",
+        "target": "DLV-000099",
+        "reason": "Overdue delivery DLV-000099 (Deccan Pharma Distributors): 4.0h late (NOT_ARRIVED)."
+      },
+      {
+        "action_code": "ACT-11 / EXT-01",
+        "target": "DLV-000096",
+        "reason": "Overdue delivery DLV-000096 (Sahyadri Foods Pvt Ltd): 3.0h late (NOT_ARRIVED)."
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+equipment_id,equipment_type,name,active
+FLT-1,FORKLIFT,Forklift 1,1
+FLT-2,FORKLIFT,Forklift 2,1
+FLT-3,FORKLIFT,Forklift 3,1
+PJ-1,PALLET_JACK,Pallet Jack 1,1
+PJ-2,PALLET_JACK,Pallet Jack 2,1
+PJ-3,PALLET_JACK,Pallet Jack 3,1
+PJ-4,PALLET_JACK,Pallet Jack 4,1
+DL-1,DOCK_LEVELLER,Dock Leveller 1,1
+DL-2,DOCK_LEVELLER,Dock Leveller 2,1
+DL-3,DOCK_LEVELLER,Dock Leveller 3,1
+DL-4,DOCK_LEVELLER,Dock Leveller 4,1
+CNV-1,CONVEYOR,Sorting Conveyor 1,1
+LBL-1,LABEL_PRINTER,Label Printer 1,1
+LBL-2,LABEL_PRINTER,Label Printer 2,1

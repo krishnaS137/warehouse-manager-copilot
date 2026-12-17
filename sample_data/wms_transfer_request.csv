@@ -1,0 +1,2 @@
+trf_id,transfer_type,sku_id,batch_id,qty,from_loc,to_loc,status,created_at,closed_at
+TRF-000001,TO_WH02,SKU-1001,LOT-260916-001,20,RSV-A-01,WH-02,PENDING,2026-12-16T09:30:00Z,

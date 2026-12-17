@@ -1,0 +1,16 @@
+key,value,note
+timezone,Asia/Kolkata,
+op_start,06:00,
+op_end,22:00,
+near_full_pct,85,D7
+ageing_days,60,D7
+slow_days,14,D7
+near_expiry_days,30,D7
+order_risk_hours,4,D7
+recount_pct,10,D20
+warn_util_pct,85,INS-09
+slot_step_min,30,B7
+slot_min_min,30,
+slot_max_min,120,
+ops_manager_contact,OPS-01,ACT-30 default
+clock_override,,"demo only, empty = real clock"

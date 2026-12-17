@@ -1,0 +1,11 @@
+staff_id,full_name,shift_code,weekly_off_dow,active
+EMP-01,Ravi Naik,MORNING,1,1
+EMP-02,Shreya Bhatt,MORNING,2,1
+EMP-03,Vikram Joshi,MORNING,3,1
+EMP-04,Nandini Rao,MORNING,4,1
+EMP-05,Karan Mehta,MORNING,0,1
+EMP-06,Aditi Sharma,EVENING,5,1
+EMP-07,Farhan Sheikh,EVENING,3,1
+EMP-08,Pooja Desai,EVENING,4,1
+EMP-09,Ravi Chauhan,EVENING,0,1
+EMP-10,Meera Kulkarni,EVENING,1,1

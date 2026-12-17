@@ -1,0 +1,2 @@
+dsc_id,delivery_id,line_no,disc_type,qty,notes,status,created_at
+DSC-000001,DLV-000099,1,MISSING,15,Short by 15 on partial receipt,OPEN,2026-12-16T07:00:00Z
